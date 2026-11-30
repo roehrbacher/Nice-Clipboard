@@ -775,6 +775,13 @@ function heroMetaLabel(total, pinned) {
   return p > 0 ? out + " · " + p + " pinned" : out
 }
 
+// The one static popup subtitle (shown in caps): the item/pin count,
+// or the incognito fact when that is on. The right-click hint does not
+// fit as a second line without cycling, so it stays in Settings only.
+function heroStatusLine(total, pinned, privateMode) {
+  return privateMode ? "Incognito · nothing is saved" : heroMetaLabel(total, pinned)
+}
+
 // Settings > History > Clear history, counting unpinned items only.
 function clearHistoryLabel(n) {
   var c = Math.max(0, Number(n) || 0)
@@ -1614,6 +1621,7 @@ if (typeof module !== "undefined") {
     SEARCH_FILTER_EXAMPLES: SEARCH_FILTER_EXAMPLES,
     clearHistoryLabel: clearHistoryLabel,
     heroMetaLabel: heroMetaLabel,
+    heroStatusLine: heroStatusLine,
     fluxQuarantineActive: fluxQuarantineActive,
     firstPinnedIndex: firstPinnedIndex,
     queueItemKeys: queueItemKeys,

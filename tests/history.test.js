@@ -854,3 +854,15 @@ console.log("filters/ocr: ok")}
   a.deepStrictEqual(H.remapIndexes(before, after, [0, 1, 2]), [1, 2, -1], "same entries, new indexes; gone = -1")
   console.log("1.34.1: ok")
 }
+
+// ---- 1.34.2: one static factual hero line, no cycling, no easter egg ----
+{
+  const a = require('assert')
+  a.strictEqual(H.heroStatusLine(54, 3, false), "54 items · 3 pinned")
+  a.strictEqual(H.heroStatusLine(1, 0, false), "1 item")
+  a.strictEqual(H.heroStatusLine(0, 0, false), "0 items")
+  a.strictEqual(H.heroStatusLine(8, 2, true), "Incognito · nothing is saved")
+  a.strictEqual(H.headerEggLines, undefined)
+  a.strictEqual(H.heroStatusLines, undefined)
+  console.log("1.34.2: ok")
+}

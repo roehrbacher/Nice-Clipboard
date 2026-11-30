@@ -84,6 +84,8 @@ bash tests/geometry/run-harness.sh v1333
 bash tests/geometry/run-harness.sh v1334
 bash tests/geometry/run-harness.sh v1335
 bash tests/geometry/run-harness.sh v134
+bash tests/geometry/run-harness.sh v1341
+bash tests/geometry/run-harness.sh v1342
 ```
 
 `version.test.sh` checks that the version in `Clipboard.qml`, `manifest.json` and `CHANGELOG.md` matches.

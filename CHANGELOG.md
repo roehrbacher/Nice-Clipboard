@@ -2,6 +2,14 @@
 
 Newest first. Older history is in the git log.
 
+## 1.34.2
+
+The settings window stays usable when Hyprland tiles it to a quarter of a 1200×750 laptop screen, and it has a close button in the top-right of its own header row (no extra title bar).
+
+- A quarter- or half-width tile used to keep the 230 px sidebar, so the long "Languages for text recognition (OCR)" heading ran off the page, and at quarter height the section list covered the GitHub link. Below 720 px the sidebar is icon-only, the list scrolls, headings wrap, and tight rows (OCR languages, pills, values) wrap or elide instead of overflowing. At the usual 900×650 size the layout is unchanged.
+- A small close X sits in the top-right of the existing header row, like Brave or Telegram. Hover and press use a soft neutral fill (no red). Clicking it closes the window, the same as Super+W or Esc.
+- The popup's status line is the same static count as before ("54 items · 3 pinned", or "1 item"), and "Incognito · nothing is saved" while incognito is on. No cycling and no header-icon easter egg. The right-click hint stays in Settings.
+
 ## 1.34.1
 
 Fixes from an external review, each checked against the code and covered by a test.

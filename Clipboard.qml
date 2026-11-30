@@ -292,7 +292,9 @@ Item {
   property int headerHeight: Math.max(Style.space(34), Style.font.title + Style.spacing.controlPaddingY * 2)
   property int footerRowHeight: Math.max(Style.space(26), Style.font.body + Style.spacing.controlPaddingY * 2)
   property int contentSpacing: Style.spacing.md
-  // The caps line under the popup title (stock hero meta).
+  // The caps line under the popup title (stock hero meta): the item and
+  // pin counts, or the incognito fact when that is on. One static line,
+  // no cycling and no header-icon easter egg.
   readonly property string heroMeta: root.privateMode ? "Incognito · nothing is saved"
     : ClipboardHistory.heroMetaLabel(root.history.length, root.pinnedCount)
   // Small extra gap between the list and the footer.
@@ -387,7 +389,7 @@ Item {
   // The public project page (settings sidebar, Feedback description).
   readonly property string repoUrl: "https://github.com/roehrbacher/Nice-Clipboard"
   // Kept equal to manifest.json by tests/version.test.sh.
-  readonly property string pluginVersion: "1.34.1"
+  readonly property string pluginVersion: "1.34.2"
   property string feedbackNote: ""
   // True after the Worker confirmed; the note then gets Omarchy's check
   // (nf-md-check, the shell's own Nerd Font icon) in the theme accent.
@@ -2162,9 +2164,9 @@ Item {
                   id: clickRow
                   objectName: "clipClickRow"
                   width: parent.width
-                  columns: 2
+                  columns: width + spacing >= Style.space(280) ? 2 : 1
                   spacing: Style.spacing.xs
-                  readonly property real cellWidth: (width - spacing) / 2
+                  readonly property real cellWidth: columns <= 1 ? width : (width - spacing) / 2
 
                   Repeater {
                     model: [
@@ -2230,7 +2232,7 @@ Item {
                   id: keepRow
                   objectName: "clipKeepRow"
                   width: parent.width
-                  columns: ClipboardHistory.KEEP_DAYS.length
+                  columns: Math.max(1, Math.min(ClipboardHistory.KEEP_DAYS.length, Math.floor((width + Style.spacing.xs) / Style.space(72))))
                   spacing: Style.spacing.xs
                   readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
 
@@ -2411,24 +2413,35 @@ Item {
                       readonly property string code: modelData.code
                       readonly property bool canToggle: modelData.toggleNote === ""
                       width: parent.width
-                      height: root.rowHeight
+                      height: langFlow.implicitHeight
                       radius: root.cornerRadius
                       color: "transparent"
 
-                      Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: langRow.modelData.name
-                        color: langRow.modelData.inUse ? root.foreground : root.dimText
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.body
-                      }
+                      Flow {
+                        id: langFlow
+                        width: parent.width
+                        spacing: Style.space(8)
+                        Text {
+                          id: langName
+                          height: root.rowHeight
+                          verticalAlignment: Text.AlignVCenter
+                          textFormat: Text.PlainText
+                          text: langRow.modelData.name
+                          color: langRow.modelData.inUse ? root.foreground : root.dimText
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.body
+                          elide: Text.ElideRight
+                          width: Math.min(implicitWidth, langRow.width)
+                        }
+                        Item {
+                          // Pushes the controls to the right when they fit on one row.
+                          width: Math.max(0, langRow.width - langName.width - langControls.implicitWidth - langFlow.spacing * 2)
+                          height: 1
+                          visible: width > 0
+                        }
                       Row {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 0
-                        anchors.verticalCenter: parent.verticalCenter
+                        id: langControls
+                        height: root.rowHeight
                         spacing: Style.space(14)
                         Text {
                           objectName: "clipOcrSize"
@@ -2497,6 +2510,7 @@ Item {
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.bodySmall
                         }
+                      }
                       }
                     }
                   }
@@ -2600,7 +2614,7 @@ Item {
                   id: ocrLangGrid
                   objectName: "clipOcrLangGrid"
                   width: parent.width
-                  columns: 3
+                  columns: Math.max(1, Math.min(3, Math.floor((width + Style.spacing.xs) / Style.space(140))))
                   spacing: Style.spacing.xs
                   readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
                   Repeater {
@@ -2931,7 +2945,7 @@ Item {
                 anchors.left: parent.left
                 anchors.leftMargin: 0
                 anchors.right: valueText.left
-                anchors.rightMargin: 0
+                anchors.rightMargin: Style.space(8)
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: parent.modelData.icon + "  " + parent.modelData.label
@@ -2946,9 +2960,12 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: 0
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, Math.floor(parent.width * 0.5))
                 textFormat: Text.PlainText
                 text: parent.modelData.value
                 color: root.dimText
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignRight
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
               }
@@ -3858,6 +3875,12 @@ Item {
       objectName: "settingsWindowContent"
       anchors.fill: parent
       focus: true
+      // Below 720 px (a half- or quarter-tile on the XPS) the sidebar
+      // goes icon-only so the page still has room, and the nav list
+      // scrolls instead of covering the GitHub link.
+      readonly property bool settingsNarrow: width < Style.space(720)
+      readonly property int sidebarWidth: settingsNarrow ? Style.space(52) : Style.space(230)
+      readonly property int paneLeftMargin: settingsNarrow ? Style.spacing.panelPadding : Style.space(32)
       Component.onCompleted: { root.settingsKeysRef = settingsKeys; root.settingsPaneFlickRef = settingsPaneFlick }
       Keys.onPressed: function(event) {
         var k = event.key
@@ -3878,11 +3901,13 @@ Item {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: Style.space(230)
+        width: settingsKeys.sidebarWidth
         color: Util.alpha(root.foreground, 0.04)
 
         Column {
           id: sidebarHead
+          visible: !settingsKeys.settingsNarrow
+          height: visible ? implicitHeight : 0
           x: Style.spacing.panelPadding
           y: Style.spacing.panelPadding
           width: parent.width - 2 * Style.spacing.panelPadding
@@ -3917,54 +3942,78 @@ Item {
           }
         }
 
-        Column {
-          id: sidebarNav
-          objectName: "settingsNav"
-          anchors.top: sidebarHead.bottom
-          anchors.topMargin: Style.space(18)
-          x: Style.space(8)
-          width: parent.width - Style.space(16)
-          spacing: Style.space(2)
-          Repeater {
-            model: root.settingsSections
-            Rectangle {
-              required property var modelData
-              required property int index
-              objectName: "settingsNavItem"
-              readonly property bool current: root.settingsSection === index
-              width: sidebarNav.width
-              height: root.rowHeight
-              radius: root.cornerRadius
-              color: current ? root.selectedBackground : (navMouse.containsMouse ? Util.alpha(root.foreground, 0.06) : "transparent")
+        Flickable {
+          id: sidebarNavFlick
+          objectName: "settingsNavFlick"
+          anchors.top: sidebarHead.visible ? sidebarHead.bottom : parent.top
+          anchors.topMargin: sidebarHead.visible ? Style.space(18) : Style.spacing.panelPadding
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(8)
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(8)
+          anchors.bottom: sidebarGithub.top
+          anchors.bottomMargin: Style.space(8)
+          clip: true
+          contentWidth: width
+          contentHeight: sidebarNav.height
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          KineticScroll {
+            flickable: sidebarNavFlick
+            wheelStep: root.rowHeight * 3
+          }
+          Column {
+            id: sidebarNav
+            objectName: "settingsNav"
+            width: sidebarNavFlick.width
+            spacing: Style.space(2)
+            Repeater {
+              model: root.settingsSections
               Rectangle {
-                visible: parent.current
-                width: Style.space(3)
-                height: parent.height - Style.space(14)
-                radius: width / 2
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                color: root.accent
-              }
-              Text {
-                anchors.left: parent.left
-                anchors.leftMargin: Style.space(12)
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(8)
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: modelData.icon + "   " + modelData.label
-                color: parent.current ? root.foreground : root.dimText
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.body
-                font.bold: parent.current
-                elide: Text.ElideRight
-              }
-              MouseArea {
-                id: navMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: { root.showSettingsSection(index); settingsKeys.forceActiveFocus() }
+                required property var modelData
+                required property int index
+                objectName: "settingsNavItem"
+                readonly property bool current: root.settingsSection === index
+                width: sidebarNav.width
+                height: root.rowHeight
+                radius: root.cornerRadius
+                color: current ? root.selectedBackground : (navMouse.containsMouse ? Util.alpha(root.foreground, 0.06) : "transparent")
+                Rectangle {
+                  visible: parent.current
+                  width: Style.space(3)
+                  height: parent.height - Style.space(14)
+                  radius: width / 2
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.accent
+                }
+                Text {
+                  anchors.left: parent.left
+                  anchors.leftMargin: settingsKeys.settingsNarrow ? 0 : Style.space(12)
+                  anchors.right: parent.right
+                  anchors.rightMargin: settingsKeys.settingsNarrow ? 0 : Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  horizontalAlignment: settingsKeys.settingsNarrow ? Text.AlignHCenter : Text.AlignLeft
+                  textFormat: Text.PlainText
+                  text: settingsKeys.settingsNarrow ? modelData.icon : (modelData.icon + "   " + modelData.label)
+                  color: parent.current ? root.foreground : root.dimText
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  font.bold: parent.current
+                  elide: Text.ElideRight
+                }
+                MouseArea {
+                  id: navMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: { root.showSettingsSection(index); settingsKeys.forceActiveFocus() }
+                }
+                PanelToolTip {
+                  visible: settingsKeys.settingsNarrow && navMouse.containsMouse
+                  text: modelData.label
+                }
               }
             }
           }
@@ -3978,19 +4027,20 @@ Item {
           anchors.leftMargin: Style.space(8)
           anchors.right: parent.right
           anchors.rightMargin: Style.space(8)
-          anchors.bottom: sidebarHint.top
-          anchors.bottomMargin: Style.space(8)
+          anchors.bottom: sidebarHint.visible ? sidebarHint.top : parent.bottom
+          anchors.bottomMargin: sidebarHint.visible ? Style.space(8) : Style.spacing.panelPadding
           height: root.rowHeight
           radius: root.cornerRadius
           color: githubMouse.containsMouse ? Util.alpha(root.foreground, 0.08) : "transparent"
           Text {
             anchors.left: parent.left
-            anchors.leftMargin: Style.space(12)
+            anchors.leftMargin: settingsKeys.settingsNarrow ? 0 : Style.space(12)
             anchors.right: parent.right
-            anchors.rightMargin: Style.space(8)
+            anchors.rightMargin: settingsKeys.settingsNarrow ? 0 : Style.space(8)
             anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: settingsKeys.settingsNarrow ? Text.AlignHCenter : Text.AlignLeft
             textFormat: Text.PlainText
-            text: "󰊤   GitHub"
+            text: settingsKeys.settingsNarrow ? "󰊤" : "󰊤   GitHub"
             color: root.dimText
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -4006,6 +4056,8 @@ Item {
         }
         Text {
           id: sidebarHint
+          objectName: "settingsSidebarHint"
+          visible: !settingsKeys.settingsNarrow
           anchors.left: parent.left
           anchors.leftMargin: Style.spacing.panelPadding
           anchors.right: parent.right
@@ -4033,7 +4085,7 @@ Item {
         id: settingsPane
         objectName: "settingsPane"
         anchors.left: settingsSidebar.right
-        anchors.leftMargin: Style.space(32)
+        anchors.leftMargin: settingsKeys.paneLeftMargin
         anchors.right: parent.right
         anchors.rightMargin: Style.space(32)
         anchors.top: parent.top
@@ -4047,6 +4099,8 @@ Item {
           spacing: Style.space(6)
           Text {
             objectName: "settingsPaneTitle"
+            width: parent.width
+            wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             text: settingsPane.section.title || settingsPane.section.label
             color: root.foreground
@@ -4099,6 +4153,46 @@ Item {
             width: settingsPaneFlick.width
             sourceComponent: settingsPane.section.comp
           }
+        }
+      }
+
+      // Close X in the top-right of the existing header row (no extra
+      // title bar). Soft neutral hover/press fill, never red, same close
+      // path as Esc / Super+W.
+      Item {
+        id: settingsClose
+        objectName: "settingsCloseButton"
+        z: 20
+        width: Style.space(28)
+        height: Style.space(28)
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: Style.space(8)
+        anchors.rightMargin: Style.space(8)
+        readonly property color hoverFill: Style.hoverFillFor(root.foreground, root.accent)
+        readonly property color pressedFill: Style.pressedFillFor(root.foreground, root.accent)
+        function activate() { root.closeSettingsWindow() }
+
+        Rectangle {
+          anchors.fill: parent
+          radius: Style.cornerRadius > 0 ? Style.cornerRadius : Style.space(6)
+          color: closeMouse.pressed ? settingsClose.pressedFill : (closeMouse.containsMouse ? settingsClose.hoverFill : "transparent")
+        }
+        Text {
+          objectName: "settingsCloseIcon"
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: "󰅖"
+          color: closeMouse.containsMouse || closeMouse.pressed ? root.foreground : root.dimText
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.title
+        }
+        MouseArea {
+          id: closeMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: settingsClose.activate()
         }
       }
     }
