@@ -2,6 +2,10 @@
 
 Newest first. Older history is in the git log.
 
+## 1.34.3
+
+Hovering the popup's top row (icon, heading, status line, search button) fades in a small, dimmed v1.34.3 next to the "Clipboard" heading, in 140 ms with the same ease as Auto Brightness 2.17.0. It fades out after a 120 ms delay and does not move the layout. The number comes from manifest.json. It stays hidden while the search field replaces the heading. The bar icon still has no tooltip.
+
 ## 1.34.2
 
 The settings window stays usable when Hyprland tiles it to a quarter of a 1200×750 laptop screen, and it has a close button in the top-right of its own header row (no extra title bar).

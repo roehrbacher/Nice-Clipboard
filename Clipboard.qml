@@ -388,8 +388,34 @@ Item {
 
   // The public project page (settings sidebar, Feedback description).
   readonly property string repoUrl: "https://github.com/roehrbacher/Nice-Clipboard"
-  // Kept equal to manifest.json by tests/version.test.sh.
-  readonly property string pluginVersion: "1.34.2"
+  // Kept equal to manifest.json by tests/version.test.sh; the manifest
+  // read below sets it again at load (1.34.3, like Auto Brightness 2.17.0).
+  property string pluginVersion: "1.34.3"
+  // 1.34.3: hovering the popup's top row fades in the version next to the
+  // heading (panel rule 15, copied from Auto Brightness 2.17.0).
+  property bool topRowHovered: false
+  property bool versionShown: false
+  onTopRowHoveredChanged: {
+    if (topRowHovered) { versionHideTimer.stop(); versionShown = true }
+    else versionHideTimer.restart()
+  }
+  Timer { id: versionHideTimer; interval: 120; onTriggered: root.versionShown = false }
+  FileView {
+    id: manifestView
+    // Qt.resolvedUrl is file:///path; FileView wants a filesystem path.
+    path: {
+      var u = String(Qt.resolvedUrl("manifest.json"))
+      return u.indexOf("file://") === 0 ? u.slice(7) : u
+    }
+    blockLoading: true
+    printErrors: false
+    onLoaded: {
+      try {
+        var m = JSON.parse(text())
+        if (m && m.version) root.pluginVersion = m.version
+      } catch (e) {}
+    }
+  }
   property string feedbackNote: ""
   // True after the Worker confirmed; the note then gets Omarchy's check
   // (nf-md-check, the shell's own Nerd Font icon) in the theme accent.
@@ -1953,6 +1979,43 @@ Item {
             width: parent.width
             height: Math.max(hero.implicitHeight, root.headerHeight)
 
+            // Passive: never grabs, so the search button, incognito badge
+            // and the search field still get every click.
+            HoverHandler {
+              id: topRowHover
+              onHoveredChanged: root.topRowHovered = hovered
+            }
+
+            // Invisible probes so the version lines up with PanelHero's title
+            // (icon + 14 px, then the heading), as in Auto Brightness.
+            Text {
+              id: titleProbe
+              visible: false
+              textFormat: Text.PlainText
+              text: "Clipboard"
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+            }
+            Text {
+              id: iconProbe
+              visible: false
+              textFormat: Text.PlainText
+              text: hero.iconGlyph
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.display
+            }
+            Text {
+              id: metaProbe
+              visible: false
+              textFormat: Text.PlainText
+              text: "A"
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              font.letterSpacing: 1.2
+            }
+
             TextMetrics {
               id: heroIconMetrics
               font.family: root.fontFamily
@@ -1980,6 +2043,25 @@ Item {
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.display
                 }
+              }
+            }
+
+            // v1.34.3 next to the heading: colour-dimmed, fades in on top-row
+            // hover. Not while searching: the field replaces the heading.
+            Text {
+              id: versionLabel
+              objectName: "clipVersion"
+              visible: !root.searchShown
+              textFormat: Text.PlainText
+              text: root.pluginVersion ? "v" + root.pluginVersion : ""
+              color: root.dimText
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              opacity: root.versionShown ? 1 : 0
+              x: hero.x + iconProbe.implicitWidth + Style.space(14) + titleProbe.implicitWidth + Style.space(8)
+              y: hero.y + (hero.height - titleProbe.height - Style.space(2) - metaProbe.height) / 2 + (titleProbe.height - height) / 2
+              Behavior on opacity {
+                NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
               }
             }
 

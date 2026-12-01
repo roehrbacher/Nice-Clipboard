@@ -21,6 +21,8 @@
 #             drag keeps the dragged order (tests/v1341.test.sh)
 #   v1342.qml  1.34.2: settings window at quarter-tile sizes, close X,
 #             one static factual hero line (no cycling, no easter egg)
+#   v1343.qml 1.34.3: the version fades in next to the heading on top-row
+#             hover (real pointer events), nothing moves, hidden while searching
 #   v134.qml  1.34.0: update check on by default (also for pre-1.34 state),
 #             a choice in Settings is kept; one check a day on open
 #   v1335.qml 1.33.5: pin / unpin / delete and their Ctrl+Z: every frame shows
@@ -36,16 +38,17 @@
 # notifiers, xdg-open and the terminal launcher are stubs that only log;
 # feedback goes to a local fake Worker; temp data dir, no watchers, hard
 # timeout. Nothing is installed, removed, sent or pasted.
-#   bash tests/geometry/run-harness.sh v129|v130|v131|v132|v1322|v133|v1331|v1332|v1333|v1334|v1335|v134|v1341|v1342 [png dir]
+#   bash tests/geometry/run-harness.sh v129|v130|v131|v132|v1322|v133|v1331|v1332|v1333|v1334|v1335|v134|v1341|v1342|v1343 [png dir]
 set -u
-name=${1:?usage: run-harness.sh v129|v130|v131|v132|v1322|v133|v1331|v1332|v1333|v1334|v1335|v134|v1341|v1342 [png dir]}; shift
+name=${1:?usage: run-harness.sh v129|v130|v131|v132|v1322|v133|v1331|v1332|v1333|v1334|v1335|v134|v1341|v1342|v1343 [png dir]}; shift
 tag=${name^^}
 ulimit -c 0
 here=$(cd "$(dirname "$0")" && pwd); src="$here/../.."
 tmp=$(mktemp -d)
 shell_src=${OMARCHY_SHELL:-/usr/share/omarchy/shell}
 ln -s "$shell_src/Commons" "$tmp/Commons"; ln -s "$shell_src/Ui" "$tmp/Ui"
-mkdir -p "$tmp/clip" "$tmp/data/timon.clipboard" "$tmp/bin" "$tmp/png"; cp "$src"/*.qml "$src"/*.js "$src"/*.sh "$src"/*.awk "$tmp/clip/"; cp "$here/PanelStub.qml" "$tmp/clip/"
+mkdir -p "$tmp/clip" "$tmp/data/timon.clipboard" "$tmp/bin" "$tmp/png"; cp "$src"/*.qml "$src"/*.js "$src"/*.sh "$src"/*.awk "$tmp/clip/"; cp "$here/PanelStub.qml" "$tmp/clip/"; cp "$src/manifest.json" "$tmp/clip/"
+export HARNESS_MANIFEST_VERSION=$(jq -r .version "$src/manifest.json")
 # Never touch the live Hyprland binds: global-keys.sh is a stub that logs.
 printf '#!/bin/bash\necho "$1" >> "%s/globalkeys"\n[[ $1 == apply ]] && printf "Alt+V\\ttaken\\tClipboard history\\nAlt+Shift+1\\ttaken\\tPaste pinned clipboard item 1\\nAlt+Shift+0\\tbound\\t\\n"\nexit 0\n' "$tmp" > "$tmp/clip/global-keys.sh"; chmod +x "$tmp/clip/global-keys.sh"
 export NICE_CLIPBOARD_NO_GLOBAL_KEYS=1
