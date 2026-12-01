@@ -390,7 +390,7 @@ Item {
   readonly property string repoUrl: "https://github.com/roehrbacher/Nice-Clipboard"
   // Kept equal to manifest.json by tests/version.test.sh; the manifest
   // read below sets it again at load (1.34.3, like Auto Brightness 2.17.0).
-  property string pluginVersion: "1.34.3"
+  property string pluginVersion: "1.34.4"
   // 1.34.3: hovering the popup's top row fades in the version next to the
   // heading (panel rule 15, copied from Auto Brightness 2.17.0).
   property bool topRowHovered: false
@@ -2140,6 +2140,12 @@ Item {
                     searchInput.forceActiveFocus()
                   }
                 }
+
+                PanelToolTip {
+                  objectName: "clipSearchTip"
+                  visible: searchButtonMouse.containsMouse
+                  text: "Search"
+                }
               }
             }
 
@@ -3830,6 +3836,12 @@ Item {
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: root.setPrivate(!root.privateMode, false)
+                }
+
+                PanelToolTip {
+                  objectName: "clipIncognitoTip"
+                  visible: incognitoMouse.containsMouse
+                  text: root.privateMode ? "Turn Incognito Off" : "Turn Incognito On"
                 }
               }
 

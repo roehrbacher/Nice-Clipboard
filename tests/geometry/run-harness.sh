@@ -23,6 +23,8 @@
 #             one static factual hero line (no cycling, no easter egg)
 #   v1343.qml 1.34.3: the version fades in next to the heading on top-row
 #             hover (real pointer events), nothing moves, hidden while searching
+#   v1344.qml 1.34.4: "Search" and "Turn Incognito On/Off" tips after 400 ms,
+#             none on Clear history or the history rows
 #   v134.qml  1.34.0: update check on by default (also for pre-1.34 state),
 #             a choice in Settings is kept; one check a day on open
 #   v1335.qml 1.33.5: pin / unpin / delete and their Ctrl+Z: every frame shows
@@ -38,9 +40,9 @@
 # notifiers, xdg-open and the terminal launcher are stubs that only log;
 # feedback goes to a local fake Worker; temp data dir, no watchers, hard
 # timeout. Nothing is installed, removed, sent or pasted.
-#   bash tests/geometry/run-harness.sh v129|v130|v131|v132|v1322|v133|v1331|v1332|v1333|v1334|v1335|v134|v1341|v1342|v1343 [png dir]
+#   bash tests/geometry/run-harness.sh v129|v130|v131|v132|v1322|v133|v1331|v1332|v1333|v1334|v1335|v134|v1341|v1342|v1343|v1344 [png dir]
 set -u
-name=${1:?usage: run-harness.sh v129|v130|v131|v132|v1322|v133|v1331|v1332|v1333|v1334|v1335|v134|v1341|v1342|v1343 [png dir]}; shift
+name=${1:?usage: run-harness.sh v129|v130|v131|v132|v1322|v133|v1331|v1332|v1333|v1334|v1335|v134|v1341|v1342|v1343|v1344 [png dir]}; shift
 tag=${name^^}
 ulimit -c 0
 here=$(cd "$(dirname "$0")" && pwd); src="$here/../.."

@@ -2,6 +2,10 @@
 
 Newest first. Older history is in the git log.
 
+## 1.34.4
+
+The search button and the footer Incognito switch show a short hover tip, like the other popup buttons: "Search", and "Turn Incognito On" or "Turn Incognito Off". Clear history and the history rows still have none.
+
 ## 1.34.3
 
 Hovering the popup's top row (icon, heading, status line, search button) fades in a small, dimmed v1.34.3 next to the "Clipboard" heading, in 140 ms with the same ease as Auto Brightness 2.17.0. It fades out after a 120 ms delay and does not move the layout. The number comes from manifest.json. It stays hidden while the search field replaces the heading. The bar icon still has no tooltip.
