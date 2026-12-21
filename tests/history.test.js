@@ -866,3 +866,44 @@ console.log("filters/ocr: ok")}
   a.strictEqual(H.heroStatusLines, undefined)
   console.log("1.34.2: ok")
 }
+
+// ---- pin appends to the end of the pinned list -------------------------------
+{
+  const a = require("assert")
+  const pins = h => H.displayRows(h, "", 50).filter(r => r.pinned).map(r => r.fullText)
+  const slots = h => [1, 2, 3, 4, 5].map(n => { const i = H.slotHistoryIndex(h, n); return i < 0 ? "-" : h[i].text }).join(",")
+  let h = [
+    { type: "text", text: "new", at: 9 }, { type: "text", text: "P1", pinned: true, at: 1 },
+    { type: "text", text: "mid", at: 8 }, { type: "text", text: "P2", pinned: true, at: 2 },
+    { type: "text", text: "old", at: 7 }
+  ]
+  // The old way pinned in place: "new" sits before both pins, so it became pin 1.
+  a.deepStrictEqual(pins(H.togglePinAt(h, 0)), ["new", "P1", "P2"], "old in-place pin put a recent item first")
+  let p = H.pinToEnd(h, 0)
+  a.deepStrictEqual(pins(p), ["P1", "P2", "new"], "pinning a recent item appends it after the pins")
+  a.deepStrictEqual(H.displayRows(p, "", 50).map(r => r.fullText), ["P1", "P2", "new", "mid", "old"], "history order of the rest stays")
+  a.strictEqual(slots(p), "P1,P2,new,mid,old", "slots: existing pins keep their numbers, the new pin gets the next")
+  a.deepStrictEqual(H.parseHistory(JSON.stringify(p)).filter(e => e.pinned).map(e => e.text), ["P1", "P2", "new"], "order survives save/load")
+  // An older item from further down also goes last.
+  a.deepStrictEqual(pins(H.pinToEnd(h, 4)), ["P1", "P2", "old"], "pinning an older item appends it too")
+  // A second pin goes after the first new one.
+  a.deepStrictEqual(pins(H.pinToEnd(p, p.findIndex(e => e.text === "mid"))), ["P1", "P2", "new", "mid"], "next pin goes last again")
+  // No pins yet: pinned in place.
+  const none = [{ type: "text", text: "a" }, { type: "text", text: "b" }]
+  a.deepStrictEqual(H.pinToEnd(none, 1).map(e => e.text + (e.pinned ? "*" : "")), ["a", "b*"], "no pins yet: stays in place")
+  // Unpin, then pin again: last again.
+  let u = H.unpinToTop(p, p.findIndex(e => e.text === "P1"), 99)
+  a.deepStrictEqual(pins(u), ["P2", "new"], "unpin keeps the other pins' order")
+  a.deepStrictEqual(pins(H.pinToEnd(u, u.findIndex(e => e.text === "P1"))), ["P2", "new", "P1"], "re-pin goes to the end")
+  // Ctrl+Z after a pin puts the item back where it was, unpinned.
+  const st = H.pushUndo([], h[0], 0, "pin")
+  a.deepStrictEqual(H.restoreEntry(p, st[0]).history, h, "undo pin restores the old place")
+  // Already pinned or bad index: unchanged.
+  a.deepStrictEqual(H.pinToEnd(h, 1), h, "already pinned: unchanged")
+  a.deepStrictEqual(H.pinToEnd(h, 42), h, "bad index: unchanged")
+  // Dragged pin order is kept; a new pin goes after the dragged order.
+  const d = H.reorderPinned(h, [3, 1])
+  a.deepStrictEqual(pins(d), ["P2", "P1"], "drag order")
+  a.deepStrictEqual(pins(H.pinToEnd(d, 0)), ["P2", "P1", "new"], "new pin goes after the dragged order")
+  console.log("pin to end: ok")
+}

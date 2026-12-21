@@ -2,6 +2,10 @@
 
 Newest first. Older history is in the git log.
 
+## 1.34.5
+
+Pinning an item puts it last among the pinned items. If one of the shortcuts (Alt+V, Alt+Shift+1–0) is already used by something else, a one-time notification says so, and Settings > Shortcuts says what that key no longer does. Incognito now pauses only Flux clipboard sync (`flux-cli clipboard pause`) on Flux versions that support it, so notifications and files keep working; it pauses again if fluxd restarts, and older Flux falls back to stopping fluxd as before.
+
 ## 1.34.4
 
 The search button and the footer Incognito switch show a short hover tip, like the other popup buttons: "Search", and "Turn Incognito On" or "Turn Incognito Off". Clear history and the history rows still have none.

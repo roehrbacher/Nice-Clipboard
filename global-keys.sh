@@ -13,6 +13,7 @@
 #   global-keys.sh remove    unbind ours (only where nothing else shares the key)
 #   global-keys.sh status    print what apply would do, change nothing
 # Output lines: "<key label>\t<bound|ours|taken|removed|error>\t<detail>".
+# For taken keys the detail lists the descriptions of the binds on that key.
 set -u
 dir=$(dirname "$(readlink -f "$0")")
 mode=${1:-status}
@@ -61,7 +62,9 @@ while IFS='|' read -r label mm combo names cmd desc; do
   case $mode in
   apply|status)
     if ((others > 0)); then
-      echo -e "$label\ttaken\t$(grep -v "^$PREFIX" <<<"$holders" | head -1)"
+      # All holders' descriptions, tab/newline-safe, joined by " | ", so the
+      # plugin can tell a bind that already does our job from a real conflict.
+      echo -e "$label\ttaken\t$(grep -v "^$PREFIX" <<<"$holders" | tr '\t' ' ' | sed 's/ $//' | paste -sd'|' - | sed 's/|/ | /g')"
     elif ((ours > 0)); then
       echo -e "$label\tours\t"
     elif [[ $mode == status ]]; then

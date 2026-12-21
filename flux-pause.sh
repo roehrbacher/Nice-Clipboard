@@ -2,16 +2,17 @@
 # timon.clipboard: pause Flux's clipboard syncing while private mode is on.
 #
 #   flux-pause.sh sync     match private mode: Flux paused while it is on, running while it is off
-#   flux-pause.sh pause    stop fluxd.service if it runs, and remember that we stopped it
-#   flux-pause.sh resume   start fluxd.service again, but only if we stopped it
+#   flux-pause.sh pause    pause Flux clipboard sync (flux-cli clipboard pause, else stop fluxd.service)
+#   flux-pause.sh resume   resume Flux clipboard sync, only if we paused it
 #   flux-pause.sh status   print paused | running | off | absent
 #
-# fluxd (Flux) reads the clipboard with its own `wl-paste --watch` and sends
-# every copy to the phone. Pausing means stopping its systemd user unit;
-# nothing of Flux itself (binary, unit file, config) is changed, so a Flux
-# update cannot undo this. The marker file in ~/.local/state/timon.clipboard
-# records that we stopped it; without the marker we never start Flux. If
-# fluxd.service does not exist, every command is a silent no-op.
+# Prefers `flux-cli clipboard pause` / `flux-cli clipboard resume` (Flux with
+# runtime clipboard pause), which keeps fluxd running for notifications, files
+# and sudo approvals. On older Flux without that subcommand, falls back to
+# stopping/starting fluxd.service. The marker file in ~/.local/state/timon.clipboard
+# records how we paused it (`cli` or `unit`); without the marker we never resume
+# or start Flux. If neither fluxd.service nor flux-cli is present, every command
+# is a silent no-op.
 
 set -uo pipefail
 umask 077
@@ -26,21 +27,76 @@ FLUX_OFF="${XDG_CONFIG_HOME:-$HOME/.config}/flux/off"
 sc() { systemctl --user "$@" 2>/dev/null; }
 installed() { [[ $(sc show -p LoadState --value "$UNIT") == loaded ]]; }
 active() { sc is-active --quiet "$UNIT"; }
+has_cli() { command -v flux-cli >/dev/null 2>&1; }
 private_on() { [[ -r $STATE_FILE ]] && jq -e '.private == true' "$STATE_FILE" >/dev/null 2>&1; }
+mark_mode() {
+  [[ -r $MARK ]] || return 1
+  local first
+  read -r first <"$MARK" || return 1
+  if [[ $first == cli ]]; then echo cli; else echo unit; fi
+}
+
+# Inspect `flux-cli status --json` for clipboardPaused:
+#   0 = explicitly true, 1 = explicitly false, 2 = cli/status unavailable, 3 = field absent (older Flux)
+cli_paused_state() {
+  has_cli || return 2
+  local json val
+  json=$(flux-cli status --json 2>/dev/null) || return 2
+  val=$(jq -r 'if (type == "object" and has("clipboardPaused")) then .clipboardPaused else "missing" end' <<<"$json" 2>/dev/null) || return 2
+  case $val in
+  true) return 0 ;;
+  false) return 1 ;;
+  *) return 3 ;;
+  esac
+}
 
 pause() {
-  installed || return 0
-  active || return 0
-  mkdir -p "$MARK_DIR" && chmod 700 "$MARK_DIR"
-  date +%s >"$MARK"
-  if ! sc stop "$UNIT"; then
-    rm -f "$MARK"
-    return 1
+  if installed; then
+    active || return 0
+    if has_cli && flux-cli clipboard pause >/dev/null 2>&1; then
+      mkdir -p "$MARK_DIR" && chmod 700 "$MARK_DIR"
+      printf 'cli\n%s\n' "$(date +%s)" >"$MARK"
+      return 0
+    fi
+    # Older Flux without `clipboard pause` (or flux-cli missing): stop fluxd.service.
+    mkdir -p "$MARK_DIR" && chmod 700 "$MARK_DIR"
+    printf 'unit\n%s\n' "$(date +%s)" >"$MARK"
+    if ! sc stop "$UNIT"; then
+      rm -f "$MARK"
+      return 1
+    fi
+    return 0
   fi
+  if has_cli && flux-cli clipboard pause >/dev/null 2>&1; then
+    mkdir -p "$MARK_DIR" && chmod 700 "$MARK_DIR"
+    printf 'cli\n%s\n' "$(date +%s)" >"$MARK"
+  fi
+  return 0
 }
 
 resume() {
   [[ -e $MARK ]] || return 0
+  if [[ $(mark_mode) == cli ]]; then
+    if [[ -e $FLUX_OFF ]] || ! has_cli; then
+      rm -f "$MARK"
+      return 0
+    fi
+    if installed && ! active; then
+      # fluxd is stopped; Flux does not persist pause across restarts.
+      rm -f "$MARK"
+      return 0
+    fi
+    if flux-cli clipboard resume >/dev/null 2>&1; then
+      rm -f "$MARK"
+      return 0
+    fi
+    # Without systemd unit, drop stale marker if fluxd is not running.
+    if ! installed && ! flux-cli status --json >/dev/null 2>&1; then
+      rm -f "$MARK"
+      return 0
+    fi
+    return 1
+  fi
   if ! installed || [[ -e $FLUX_OFF ]]; then
     rm -f "$MARK"
     return 0
@@ -50,15 +106,47 @@ resume() {
 }
 
 status() {
-  if ! installed; then
-    echo absent
-  elif active; then
-    echo running
-  elif [[ -e $MARK ]]; then
-    echo paused
-  else
-    echo off
+  if installed; then
+    if active; then
+      local rc=0
+      cli_paused_state || rc=$?
+      if [[ $rc -eq 0 ]]; then
+        echo paused
+      elif [[ $rc -eq 1 ]]; then
+        echo running
+      elif [[ -e $MARK ]] && [[ $(mark_mode) == cli ]]; then
+        echo paused
+      else
+        echo running
+      fi
+    elif [[ -e $MARK ]] && [[ $(mark_mode) != cli ]]; then
+      echo paused
+    else
+      echo off
+    fi
+    return 0
   fi
+  if has_cli; then
+    local rc=0
+    cli_paused_state || rc=$?
+    if [[ $rc -eq 0 ]]; then
+      echo paused
+    elif [[ $rc -eq 1 ]]; then
+      echo running
+    elif [[ $rc -eq 3 ]]; then
+      if [[ -e $MARK ]] && [[ $(mark_mode) == cli ]]; then
+        echo paused
+      else
+        echo running
+      fi
+    elif [[ -e $MARK ]] && [[ $(mark_mode) == cli ]]; then
+      echo paused
+    else
+      echo absent
+    fi
+    return 0
+  fi
+  echo absent
 }
 
 cmd=${1:-}

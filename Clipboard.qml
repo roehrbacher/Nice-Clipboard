@@ -66,6 +66,7 @@ Item {
   property bool fluxPresent: false
   property bool fluxPaused: false
   property bool fluxResync: false
+  property bool fluxSynced: false
   property bool hasPinned: false
   property var history: []
   // Ctrl/Alt+N: display index waiting for the modifier release (-1 = none).
@@ -335,8 +336,8 @@ Item {
     root.disarmPointer()
     if (root.dragRow >= 0) root.dragEnd()
     root.rebuildDisplay()
-    if (root.fluxPresent && !root.fluxPaused && !statusProc.running) statusProc.running = true
-    else if (!root.fluxPresent || root.fluxPaused) root.phoneOnline = false
+    if (root.fluxPresent && !statusProc.running) statusProc.running = true
+    if (!root.fluxPresent || root.fluxPaused) root.phoneOnline = false
     Qt.callLater(function() { searchInput.forceActiveFocus() })
   }
 
@@ -347,7 +348,7 @@ Item {
   function openSettingsWindow(section) {
     root.disarmDelete()
     root.nowSec = Math.floor(Date.now() / 1000)
-    if (root.fluxPresent && !root.fluxPaused && !statusProc.running) statusProc.running = true
+    if (root.fluxPresent && !statusProc.running) statusProc.running = true
     if (!ocrLangProc.running) ocrLangProc.running = true
     if (Object.keys(root.ocrSizes).length === 0 && !ocrSizesProc.running) ocrSizesProc.running = true
     if (section !== undefined) {
@@ -390,7 +391,7 @@ Item {
   readonly property string repoUrl: "https://github.com/roehrbacher/Nice-Clipboard"
   // Kept equal to manifest.json by tests/version.test.sh; the manifest
   // read below sets it again at load (1.34.3, like Auto Brightness 2.17.0).
-  property string pluginVersion: "1.34.4"
+  property string pluginVersion: "1.34.5"
   // 1.34.3: hovering the popup's top row fades in the version next to the
   // heading (panel rule 15, copied from Auto Brightness 2.17.0).
   property bool topRowHovered: false
@@ -515,7 +516,20 @@ Item {
   // "globalKeys", on by default).
   property bool globalKeys: true
   property bool globalKeysApplied: false
-  property var globalKeysInfo: ({ active: [], taken: [], errors: [], text: "" })
+  property var globalKeysInfo: ({ active: [], taken: [], errors: [], conflicts: [], text: "" })
+  // Occupied-key notice: once, the first time a load finds a key that is
+  // taken by something else (state.json "shortcutConflictNotified").
+  property bool shortcutConflictNotified: false
+  property bool stateLoaded: false
+  property bool globalKeysChecked: false
+  function maybeNotifyShortcutConflict() {
+    if (!root.stateLoaded || !root.globalKeysChecked || !root.globalKeys || root.shortcutConflictNotified) return
+    var n = ClipboardHistory.shortcutConflictNotice(root.globalKeysInfo.conflicts || [])
+    if (!n) return
+    root.shortcutConflictNotified = true
+    root.writeState()
+    root.notify("󰌌", n.summary, n.body, 8000)
+  }
   readonly property string globalKeysScript: pluginDir + "/global-keys.sh"
   function applyGlobalKeys() {
     root.globalKeysApplied = true
@@ -529,7 +543,9 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        root.globalKeysInfo = root.globalKeys ? ClipboardHistory.globalKeysSummary(String(text)) : ({ active: [], taken: [], errors: [], text: "" })
+        root.globalKeysInfo = root.globalKeys ? ClipboardHistory.globalKeysSummary(String(text)) : ({ active: [], taken: [], errors: [], conflicts: [], text: "" })
+        root.globalKeysChecked = root.globalKeys
+        root.maybeNotifyShortcutConflict()
         if (globalKeysProc.again) { globalKeysProc.again = false; Qt.callLater(root.applyGlobalKeys) }
       }
     }
@@ -542,7 +558,9 @@ Item {
   }
   Timer { id: globalKeysReapply; interval: 400; onTriggered: root.applyGlobalKeys() }
   // First run without a state.json: loadState never runs, so apply anyway.
-  Timer { interval: 4000; running: root.ready && !root.globalKeysApplied; onTriggered: if (!root.globalKeysApplied) root.applyGlobalKeys() }
+  // Also when there is no state.json (loadState never runs): nothing was
+  // recorded yet, so the notice may fire.
+  Timer { interval: 4000; running: root.ready && !root.globalKeysApplied; onTriggered: { if (!root.stateLoaded) root.stateLoaded = true; if (!root.globalKeysApplied) root.applyGlobalKeys(); root.maybeNotifyShortcutConflict() } }
   // Unloaded: a shell restart or hot reload loads us again right away (and
   // re-applies), so only remove our keys when the plugin is really disabled
   // or removed. The script is read first because removal deletes its folder.
@@ -552,6 +570,17 @@ Item {
       'src=$(cat "$0") || exit 0; sleep 3; '
       + 'if omarchy-plugin-list --json 2>/dev/null | jq -e \'any(.[]; .id == "timon.clipboard" and .enabled == true)\' >/dev/null; then exit 0; fi; '
       + 'exec bash -c "$src" global-keys.sh remove', root.globalKeysScript])
+  }
+
+  // Unloaded: if the plugin was disabled or removed while incognito had
+  // paused Flux, resume Flux so phone sync isn't left stuck paused. A shell
+  // restart or reload keeps the plugin enabled, so skip it there.
+  function resumeFluxIfGone() {
+    if (!root.fluxPaused || Quickshell.env("NICE_CLIPBOARD_NO_FLUX_UNLOAD") === "1") return
+    Quickshell.execDetached(["bash", "-c",
+      'src=$(cat "$0") || exit 0; sleep 3; '
+      + 'if omarchy-plugin-list --json 2>/dev/null | jq -e \'any(.[]; .id == "timon.clipboard" and .enabled == true)\' >/dev/null; then exit 0; fi; '
+      + 'exec bash -c "$src" flux-pause.sh resume', root.fluxScript])
   }
 
   function close() { root.opened = false }
@@ -607,6 +636,7 @@ Item {
     else if (value) { root.fluxResumeMs = 0; root.quarantinePending = []; fluxResumePoll.stop() }
     root.privateMode = value
     root.writeState()
+    root.fluxSynced = true
     root.syncFlux()
     // No incognito on/off notification (the popup and the bar icon
     // already show it); `notify` is kept for the callers' signature.
@@ -614,12 +644,14 @@ Item {
 
   function writeState() {
     stateFile.setText(JSON.stringify({ private: root.privateMode, keepDays: root.keepDays, clickAction: root.clickAction, ocrDismissed: root.ocrDismissed, ocrOff: root.ocrOff, globalKeys: root.globalKeys,
-      updateCheck: root.updateCheck, updateCheckSet: root.updateCheckSet, updateLastCheck: root.updateLastCheck, updateLatest: root.updateLatest, updateGit: root.updateGit, updateDismissed: root.updateDismissed }) + "\n")
+      updateCheck: root.updateCheck, updateCheckSet: root.updateCheckSet, updateLastCheck: root.updateLastCheck, updateLatest: root.updateLatest, updateGit: root.updateGit, updateDismissed: root.updateDismissed, shortcutConflictNotified: root.shortcutConflictNotified }) + "\n")
   }
 
   function loadState(raw) {
     var st = {}
+    root.stateLoaded = true
     try { st = JSON.parse(String(raw || "{}")) || {} } catch (e) { st = {} }
+    var wasPrivate = root.privateMode
     root.privateMode = st.private === true
     root.clickAction = ClipboardHistory.clickActionOf(st.clickAction)
     // A saved value from 1.32 ("pasteKeep") goes back to the default.
@@ -632,14 +664,20 @@ Item {
     root.updateLatest = root.updateCheck && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(String(st.updateLatest || "")) ? String(st.updateLatest) : ""
     root.updateGit = st.updateGit === true
     root.updateDismissed = String(st.updateDismissed || "")
+    if (st.shortcutConflictNotified === true) root.shortcutConflictNotified = true
+    root.maybeNotifyShortcutConflict()
     var gk = st.globalKeys !== false
     if (gk !== root.globalKeys || !root.globalKeysApplied) { root.globalKeys = gk; root.applyGlobalKeys() }
     var days = ClipboardHistory.keepDaysOf(st.keepDays)
     if (days !== root.keepDays) { root.keepDays = days; root.pruneOld() }
     if (migrate) root.writeState()
     // Also runs at shell start: resumes Flux if private mode ended while the
-    // shell was down, pauses it again if private mode is still on.
-    root.syncFlux()
+    // shell was down, pauses it again if private mode is still on. Skip when
+    // state.json only changed for another setting or the update check.
+    if (!root.fluxSynced || wasPrivate !== root.privateMode) {
+      root.fluxSynced = true
+      root.syncFlux()
+    }
   }
 
   // Make Flux match private mode (pause or resume fluxd via flux-pause.sh).
@@ -858,7 +896,11 @@ Item {
     var st = null
     try { st = JSON.parse(String(raw || "")) } catch (e) { st = null }
     if (!st) return
-    root.phoneOnline = ClipboardHistory.fluxPhoneOnline(st)
+    // Flux does not persist clipboard pause across fluxd restarts. Only
+    // re-pause when clipboardPaused is explicitly boolean false (older Flux
+    // omits the field and must not trigger a loop).
+    if (root.privateMode && st.clipboardPaused === false) root.syncFlux()
+    root.phoneOnline = !root.fluxPaused && ClipboardHistory.fluxPhoneOnline(st)
     root.phoneName = ClipboardHistory.fluxPhoneName(st)
     if (root.fluxResumeMs > 0 && root.phoneOnline && root.fluxOnlineMs === 0) root.fluxOnlineMs = Date.now()
     if (root.quarantinePending.length) root.flushQuarantine(st)
@@ -1004,7 +1046,7 @@ Item {
     // Unpinning is touching it: it becomes the newest History item (fresh
     // time, top of History), the system clipboard stays as it is.
     root.history = row.pinned ? ClipboardHistory.unpinToTop(root.history, historyIndex, Date.now())
-                              : ClipboardHistory.togglePinAt(root.history, historyIndex)
+                              : ClipboardHistory.pinToEnd(root.history, historyIndex)
     root.saveHistory()
     root.rebuildDisplay(true, historyIndex)
     for (var i = 0; neighbourKey !== "" && i < displayModel.count; i++) {
@@ -1763,7 +1805,7 @@ Item {
     Bridge.setOverlay(root)
     initProc.running = true
   }
-  Component.onDestruction: { Bridge.clearOverlay(root); root.removeGlobalKeysIfGone() }
+  Component.onDestruction: { Bridge.clearOverlay(root); root.removeGlobalKeysIfGone(); root.resumeFluxIfGone() }
 
   ListModel { id: displayModel }
 
@@ -2402,7 +2444,7 @@ Item {
                     { t: "•  Send any history item to your phone without changing your clipboard.", dim: false },
                     { t: "•  Items that came from your phone are labelled 'From phone'.", dim: false },
                     { t: "•  The phone button shows whether your phone is connected.", dim: false },
-                    { t: "While incognito is on, the whole phone link is paused, including notifications, files and sudo approvals.", dim: true }
+                    { t: "While incognito is on, phone clipboard sync is paused.", dim: true }
                   ]
                   Text {
                     required property var modelData

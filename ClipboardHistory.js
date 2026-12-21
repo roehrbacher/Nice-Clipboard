@@ -251,6 +251,29 @@ function togglePinAt(history, index) {
   return next
 }
 
+// Pin (button, Ctrl+P or row action): the item goes to the END of the
+// pinned list, so pins already there keep their order and their
+// Alt+Shift numbers. It is put right after the last pinned entry in the
+// history; with no pins yet it stays where it is. Unpinning in place is
+// only for callers that then reorder (drag); the popup unpins with
+// unpinToTop.
+function pinToEnd(history, index) {
+  var values = Array.isArray(history) ? history : []
+  var target = Number(index)
+  if (isNaN(target) || target < 0 || target >= values.length) return values.slice()
+  var next = values.slice()
+  var entry = normalizeEntry(next[target])
+  if (!entry || entry.pinned) return next
+  entry.pinned = true
+  var last = -1
+  for (var i = 0; i < next.length; i++) if (i !== target && next[i] && next[i].pinned === true) last = i
+  if (last < 0) { next[target] = entry; return next }
+  next.splice(target, 1)
+  if (target < last) last--
+  next.splice(last + 1, 0, entry)
+  return next
+}
+
 // New pinned order from a drag. `order` lists history indexes of pinned
 // entries in their new display order; those entries are put back into the
 // same history positions they used (in that order), so nothing else moves.
@@ -1436,20 +1459,87 @@ function keyLabels(labels) {
 }
 // global-keys.sh output ("label<TAB>state<TAB>detail" lines) → summary.
 function globalKeysSummary(text) {
-  var active = [], taken = [], errors = []
+  var active = [], taken = [], errors = [], conflicts = []
   String(text || "").split("\n").forEach(function(line) {
     var f = line.split("\t")
     if (f.length < 2) return
     if (f[1] === "bound" || f[1] === "ours") active.push(f[0])
-    else if (f[1] === "taken") taken.push(f[0])
+    else if (f[1] === "taken") { taken.push(f[0]); if (!takenKeyDoesOurJob(f[0], f[2])) conflicts.push(f[0]) }
     else if (f[1] === "error") errors.push(f[2] || "error")
   })
   var out = []
   if (active.length) out.push("Active: " + keyLabels(active))
   if (taken.length) out.push("Already bound in your Hyprland config, left alone: " + keyLabels(taken))
+  shortcutConflictLines(conflicts).forEach(function(l) { out.push(l) })
   if (errors.length) out.push("Could not set: " + errors[0])
-  return { active: active, taken: taken, errors: errors, text: out.join(". ") }
+  return { active: active, taken: taken, errors: errors, conflicts: conflicts, text: out.join(". ") }
 }
+// ---- occupied shortcut notice ---------------------------------------
+// A taken key whose existing bind already does our job (Timon's shared
+// config: Alt+V "Clipboard history", Alt+Shift+N "Paste pinned clipboard
+// item N") is not a conflict. hyprctl binds shows only descriptions, not
+// commands, so the description decides. Anything else on that key is.
+function takenKeyDoesOurJob(label, detail) {
+  var ds = String(detail || "").split(" | ").map(function(d) { return d.trim().toLowerCase() }).filter(function(d) { return d !== "" })
+  if (!ds.length) return false
+  var slot = String(label).replace(/^Alt\+Shift\+/, "")
+  return ds.every(function(d) {
+    if (label === "Alt+V") return d === "clipboard history" || d === "clipboard manager"
+    if (!/^Alt\+Shift\+\d$/.test(label)) return false
+    return d === "paste pinned clipboard item " + slot || d === "paste clipboard slot " + slot || (slot === "0" && (d === "paste pinned clipboard item 10" || d === "paste clipboard slot 10"))
+  })
+}
+// ["a"] -> "a"; ["a","b"] -> "a and b"; ["a","b","c"] -> "a, b and c"
+function naturalList(items) {
+  items = items || []
+  if (items.length <= 1) return items.join("")
+  return items.slice(0, -1).join(", ") + " and " + items[items.length - 1]
+}
+// Key labels as list items: other keys first, then Alt+Shift digits with
+// runs of 3+ as a range ("Alt+Shift+1–3"). Each item keeps its full name.
+// slots: the same digit runs without the prefix ("1–3").
+function keyItems(labels) {
+  var order = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], other = [], digits = []
+  ;(labels || []).forEach(function(l) {
+    var m = /^Alt\+Shift\+(\d)$/.exec(l)
+    if (m) digits.push(order.indexOf(m[1])); else other.push(l)
+  })
+  digits.sort(function(a, b) { return a - b })
+  var runs = [], i = 0
+  while (i < digits.length) {
+    var j = i
+    while (j + 1 < digits.length && digits[j + 1] === digits[j] + 1) j++
+    if (j - i >= 2) runs.push([digits[i], digits[j]])
+    else for (var k = i; k <= j; k++) runs.push([digits[k], digits[k]])
+    i = j + 1
+  }
+  var items = other.slice(), slots = []
+  runs.forEach(function(r) {
+    var t = r[0] === r[1] ? order[r[0]] : order[r[0]] + "–" + order[r[1]]
+    slots.push(t)
+    items.push("Alt+Shift+" + t)
+  })
+  return { items: items, slots: slots, count: other.length + digits.length }
+}
+// The one-time notification for keys taken by something else.
+function shortcutConflictNotice(conflicts) {
+  var k = keyItems(conflicts)
+  if (!k.count) return null
+  var one = k.count === 1
+  return { summary: "Shortcut already in use",
+    body: naturalList(k.items) + (one ? " is" : " are") + " already used for something else, so Nice Clipboard left " + (one ? "it" : "them") + " alone. See Settings > Shortcuts." }
+}
+// Settings > Shortcuts: what the user does not get on those keys.
+function shortcutConflictLines(conflicts) {
+  var lines = [], slots = []
+  ;(conflicts || []).forEach(function(l) { if (l === "Alt+V") lines.push("Alt+V is used by something else, so it won't open the popup"); else slots.push(l) })
+  if (slots.length) {
+    var k = keyItems(slots), one = k.count === 1
+    lines.push(naturalList(k.items) + (one ? " is" : " are") + " used by something else, so " + (one ? "it won't paste slot " : "they won't paste slots ") + naturalList(k.slots))
+  }
+  return lines
+}
+
 // state.json "ocrDismissed": only plain language codes survive.
 function ocrDismissedOf(v) {
   return Array.isArray(v) ? v.filter(function(c) { return typeof c === "string" && /^[a-z_]{2,10}$/.test(c) }) : []
@@ -1544,6 +1634,7 @@ if (typeof module !== "undefined") {
     pushUndo: pushUndo,
     restoreEntry: restoreEntry,
     togglePinAt: togglePinAt,
+    pinToEnd: pinToEnd,
     reorderPinned: reorderPinned,
     escapeAction: escapeAction,
     sectionName: sectionName,
@@ -1646,6 +1737,10 @@ if (typeof module !== "undefined") {
     ocrDemoSuggestion: ocrDemoSuggestion,
     keyLabels: keyLabels,
     globalKeysSummary: globalKeysSummary,
+    takenKeyDoesOurJob: takenKeyDoesOurJob,
+    naturalList: naturalList,
+    shortcutConflictNotice: shortcutConflictNotice,
+    shortcutConflictLines: shortcutConflictLines,
     ocrDismissedOf: ocrDismissedOf,
     feedbackPayload: feedbackPayload,
     feedbackKey: feedbackKey,

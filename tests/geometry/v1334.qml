@@ -108,7 +108,7 @@ ShellRoot {
     // Delete, then pin: two Ctrl+Z take back the pin first, then the delete.
     clip.requestDelete(rowOf("alpha"))
     clip.togglePinDisplayIndex(rowOf("beta"))
-    check("delete + pin done", texts() === "pin A*,beta*,pin B*,gamma", texts())
+    check("delete + pin done (beta pinned last among pins)", texts() === "pin A*,pin B*,beta*,gamma", texts())
     ctrlZ()
     check("1st Ctrl+Z: the pin", texts() === "pin A*,beta,pin B*,gamma", texts())
     ctrlZ()
