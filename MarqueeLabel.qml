@@ -12,25 +12,16 @@ Item {
   property bool bold: false
   property bool running: false
 
-  implicitHeight: measure.implicitHeight
+  implicitHeight: staticText.implicitHeight
   clip: true
 
-  readonly property bool overflow: measure.implicitWidth > width + 1
+  readonly property bool overflow: staticText.implicitWidth > width + 1
   readonly property bool scrolling: running && overflow && width > 0
   readonly property real marqueeDistance: copy.implicitWidth + row.spacing
   readonly property int marqueeDuration: Math.max(5000, Math.round(marqueeDistance * 45))
 
   Text {
-    id: measure
-    visible: false
-    textFormat: Text.PlainText
-    text: root.text
-    font.family: root.fontFamily
-    font.pixelSize: root.pixelSize
-    font.bold: root.bold
-  }
-
-  Text {
+    id: staticText
     anchors.verticalCenter: parent.verticalCenter
     width: parent.width
     textFormat: Text.PlainText

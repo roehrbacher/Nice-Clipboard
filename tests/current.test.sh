@@ -13,6 +13,7 @@ empty) echo "Nothing is copied" >&2; exit 1 ;;
 text) [[ $1 == --list-types ]] && printf 'text/plain\nUTF8_STRING\n' || printf 'hello' ;;
 secret) [[ $1 == --list-types ]] && printf 'text/plain\nx-kde-passwordManagerHint\n' || printf 'pw' ;;
 slow) sleep 5 ;;
+slowtext) [[ $1 == --list-types ]] && printf 'text/plain\n' || sleep 5 ;;
 esac
 S
 chmod +x "$tmp/bin/wl-paste"; export PATH="$tmp/bin:$PATH" WLMODE="$tmp/mode"
@@ -21,4 +22,5 @@ c() { echo "$1" >"$WLMODE"; "$here/../clipboard.sh" current; }
 [[ $(c text) == "text:$(printf hello | md5sum | awk '{print $1}')" ]] && ok "text -> its key" || bad "text: $(c text)"
 [[ -z $(c secret) ]] && ok "password-manager copy -> nothing (not 'empty')" || bad "secret: $(c secret)"
 [[ -z $(c slow) ]] && ok "timeout -> nothing (not 'empty')" || bad "slow: $(c slow)"
+[[ -z $(c slowtext) ]] && ok "payload timeout -> nothing (not empty md5)" || bad "slowtext: $(c slowtext)"
 exit $fail

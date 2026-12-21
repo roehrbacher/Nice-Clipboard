@@ -43,4 +43,9 @@ ok "a key we share with a later user bind is not unbound" '! grep -q "code:10" "
 # Safety switch used by every test harness.
 rm -f "$T/log"; : > "$T/binds"; NICE_CLIPBOARD_NO_GLOBAL_KEYS=1 run apply >/dev/null
 ok "NICE_CLIPBOARD_NO_GLOBAL_KEYS=1 changes nothing" '[[ ! -e $T/log ]]'
+
+# 1.34.6 audit: an undescribed user bind (empty description) counts as taken
+# and is never overwritten.
+rm -f "$T/log"; bind 8 "" V "" bind > "$T/binds"; out=$(run apply)
+ok "undescribed user bind on Alt+V is treated as taken" '[[ $out == *"Alt+V	taken	"* ]] && ! grep -q "ALT + V" "$T/log"'
 exit $fail

@@ -56,7 +56,7 @@ trap 'exit 143' TERM
 
 if ((remove)); then
   needed=$(needed_by "$code")
-  langs=$(LC_ALL=C "$pacman" -Qq 2>/dev/null | grep -E '^tesseract-data-[a-z_]+$' | grep -vx tesseract-data-osd | wc -l)
+  langs=$(LC_ALL=C "$pacman" -Qq 2>/dev/null | grep -E '^tesseract-data-[a-z_]+$' | grep -vxc tesseract-data-osd || true)
   if [[ -n $needed ]]; then
     printf '\nNice Clipboard keeps %s text recognition: %s needs it.\nPress Enter to close.\n' "$name" "$needed"; read -r; exit 3
   fi

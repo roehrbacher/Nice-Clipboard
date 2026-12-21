@@ -32,6 +32,7 @@ check "after the last: unbinds" "$(grep -c 'hl.unbind' <<<"$out")" 3
 check "after the last: universal paste back on Super+V" "$(grep -c 'hl.bind("SUPER + V", function() .*send_key_state.*"Universal paste"' <<<"$out")" 1
 check "after the last: queue file gone" "$([[ -e $Q ]] && echo yes || echo no)" no
 check "status empty" "$("$here/queue.sh" status)" ""
+"$here/queue.sh" status >/dev/null; check "status empty exits 0" "$?" 0
 out=$("$here/queue.sh" next)
 check "Ctrl+V with no queue only unbinds (no key sent)" "$(grep -c '^hyprctl dispatch' <<<"$out")" 0
 
@@ -60,6 +61,10 @@ printf '%s' "[{\"type\":\"image\",\"path\":\"$tmp/data/timon.clipboard/images/x.
 check "image item copied with its type" "$(tail -1 "$tmp/copies")" "--type image/png"
 : >"$tmp/clip"; "$here/queue.sh" next >/dev/null
 check "image outside the image dir refused" "$(cat "$tmp/clip")" ""
+printf 'secret' >"$tmp/data/timon.clipboard/secret.txt"
+printf '%s' "[{\"type\":\"image\",\"path\":\"$tmp/data/timon.clipboard/images/../secret.txt\",\"mime\":\"image/png\"}]" | "$here/queue.sh" start >/dev/null
+: >"$tmp/clip"; "$here/queue.sh" next >/dev/null
+check "dotdot image traversal refused" "$(cat "$tmp/clip")" ""
 # 1.18.0 regression: real wl-copy forks a daemon that keeps serving the
 # clipboard. In 1.17.0 it inherited the queue lock, so the 2nd Ctrl+V found
 # the lock taken and pasted nothing. This stub forks the same way.

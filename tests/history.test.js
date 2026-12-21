@@ -907,3 +907,38 @@ console.log("filters/ocr: ok")}
   a.deepStrictEqual(pins(H.pinToEnd(d, 0)), ["P2", "P1", "new"], "new pin goes after the dragged order")
   console.log("pin to end: ok")
 }
+
+// 1.34.6 audit: slotHintsMap matches slotHint, fast displayRows preserves
+// pinned items past displayLimit, allocation-free unpinnedCount & firstPinnedIndex.
+{
+  const a = assert
+  const h = []
+  for (let i = 0; i < 15; i++) h.push({ type: "text", text: "item " + i, pinned: i === 2 || i === 12 })
+  const m = H.slotHintsMap(h)
+  for (let i = 0; i < h.length; i++) {
+    a.strictEqual(m[i] || "", H.slotHint(h, i), "slotHintsMap matches slotHint at " + i)
+  }
+  a.strictEqual(m[2], "Alt+Shift+1", "first pinned gets slot 1")
+  a.strictEqual(m[12], "Alt+Shift+2", "second pinned gets slot 2")
+  a.strictEqual(m[0], "Alt+Shift+3", "newest unpinned gets slot 3")
+  a.strictEqual(m[8], "Alt+Shift+0", "10th slot is Alt+Shift+0")
+  a.strictEqual(m[9], undefined, "11th item has no slot hint")
+
+  // >10 pinned items: 11th pinned item gets slot 0 (no hint)
+  const manyPins = []
+  for (let i = 0; i < 12; i++) manyPins.push({ type: "text", text: "p" + i, pinned: true })
+  a.strictEqual(H.slotOf(manyPins, 9), 10)
+  a.strictEqual(H.slotOf(manyPins, 10), 0)
+  a.strictEqual(H.slotHintsMap(manyPins)[10], undefined)
+
+  // displayRows with small limit still picks up pinned entries located past limit
+  const rows = H.displayRows(h, "", 5)
+  a.deepStrictEqual(rows.map(r => r.fullText), ["item 2", "item 12", "item 0", "item 1", "item 3"], "pinned item past displayLimit still appears first")
+
+  // firstPinnedIndex skips invalid entries and finds first valid pin
+  a.strictEqual(H.firstPinnedIndex([{ type: "text", text: "   ", pinned: true }, { type: "text", text: "ok" }, { type: "text", text: "pin", pinned: true }]), 2)
+
+  // unpinnedCount ignores blank / invalid / pinned entries
+  a.strictEqual(H.unpinnedCount(["hello", "   ", null, { type: "text", text: "ok" }, { type: "text", text: "p", pinned: true }, { type: "image", path: "/a.png" }, { type: "image", path: "" }]), 3)
+  console.log("1.34.6 audit helpers: ok")
+}

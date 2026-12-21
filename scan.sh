@@ -17,8 +17,7 @@ IMAGE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/timon.clipboard/images"
 STATE="${XDG_DATA_HOME:-$HOME/.local/share}/timon.clipboard/state.json"
 ocr_installed() { tesseract --list-langs 2>/dev/null | tail -n +2 | grep -vxE 'osd|equ|snum' | sort -u; }
 ocr_langs() {
-  local have want off picked=()
-  have=$(ocr_installed)
+  local have=${1:-$(ocr_installed)} want off picked=()
   [[ -n $have ]] || return 0
   if [[ -n ${OMARCHY_OCR_LANGS:-} ]]; then
     for want in ${OMARCHY_OCR_LANGS//+/ }; do grep -qx "$want" <<<"$have" && picked+=("$want"); done
@@ -58,7 +57,8 @@ if [[ ${1:-} == --langs ]]; then
     jq -cn --arg hints "$hints" '{installed: [], used: "", env: "", hints: ($hints | split("\n") | map(select(. != "")))}'
     exit 0
   fi
-  jq -cn --arg inst "$(ocr_installed)" --arg used "$(ocr_langs)" --arg env "${OMARCHY_OCR_LANGS:-}" --arg hints "$hints" \
+  inst=$(ocr_installed)
+  jq -cn --arg inst "$inst" --arg used "$(ocr_langs "$inst")" --arg env "${OMARCHY_OCR_LANGS:-}" --arg hints "$hints" \
     '{installed: ($inst | split("\n") | map(select(. != ""))), used: $used, env: $env, hints: ($hints | split("\n") | map(select(. != "")))}'
   exit 0
 fi
@@ -97,7 +97,10 @@ if [[ ${1:-} == --sizes ]]; then
   exit 0
 fi
 img=${1:-}
-[[ $img == "$IMAGE_DIR"/* && -r $img ]] || exit 1
+real_dir=$(readlink -f -- "$IMAGE_DIR" 2>/dev/null || true)
+real_img=$(readlink -f -- "$img" 2>/dev/null || true)
+[[ -n $real_dir && -n $real_img && $real_img == "$real_dir"/* && -f $real_img && -r $real_img ]] || exit 1
+img=$real_img
 
 # QR codes: zbar (in Omarchy's base packages) misses many real
 # codes: styled/rounded modules, screenshots cropped without the white quiet

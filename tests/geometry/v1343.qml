@@ -105,10 +105,11 @@ ShellRoot {
     compareSnap(before, after, "hover on")
     var t = box(textItem("Clipboard")), vb = box(v)
     var gap = vb.x - (t.x + t.w)
+    ok(vb.x >= t.x + t.w, "does not overlap the title (version x=" + vb.x.toFixed(1) + " >= title right=" + (t.x + t.w).toFixed(1) + ")")
     ok(Math.abs(gap - Style.space(8)) < 1.5, "sits " + gap.toFixed(1) + " px after the title (want Style.space(8) = " + Style.space(8) + ")")
     var dc = (vb.y + vb.h / 2) - (t.y + t.h / 2)
     ok(Math.abs(dc) < 1.5, "centred on the title (offset " + dc.toFixed(2) + " px)")
-    ok(vb.x + vb.w < after.search.x, "ends before the search button (" + (vb.x + vb.w).toFixed(1) + " < " + after.search.x.toFixed(1) + ")")
+    ok(vb.x + vb.w <= after.search.x - Style.space(8) + 0.5, "ends with breathing room before the search button (" + (vb.x + vb.w).toFixed(1) + " <= " + (after.search.x - Style.space(8)).toFixed(1) + ")")
     ok(vb.y >= after.header.y && vb.y + vb.h <= after.header.y + after.hero.h + after.hero.y - after.header.y + 0.5, "inside the header row")
     console.log("V1343 geometry title " + fmt(t) + " version " + fmt(vb) + " meta " + fmt(after.meta) + " search " + fmt(after.search))
     // Status line and search button are part of the top row too.
@@ -162,8 +163,9 @@ ShellRoot {
     later(400, function() {
       ok(v.visible && v.opacity === 1, "shown in incognito too")
       var t = box(textItem("Clipboard")), vb = box(v)
+      ok(vb.x >= t.x + t.w, "incognito: does not overlap the title")
       ok(Math.abs(vb.x - (t.x + t.w) - Style.space(8)) < 1.5, "incognito icon: still 8 px after the title")
-      ok(badge && vb.x + vb.w < box(badge).x, "does not reach the incognito badge")
+      ok(badge && vb.x + vb.w <= box(badge).x - Style.space(8) + 0.5, "ends with breathing room before the incognito badge")
       finish()
     })
   }

@@ -2,9 +2,8 @@
 # Run: bash tests/barflux.test.sh  (offscreen quickshell, temp data dir,
 # flux-pause.sh is a stub that logs; needs the Omarchy shell's Ui, see
 # OMARCHY_SHELL in run-harness.sh)
-# 1.34.1: the bar icon asks flux-pause.sh for the Flux state only when
-# incognito changes (or on the first read), not after every state.json
-# write (settings, the daily update check).
+# 1.34.6: the bar icon has no hover tooltip, so it never polls flux-pause.sh
+# on boot, settings writes, or incognito switches (Clipboard.qml owns Flux state).
 set -u
 ulimit -c 0
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -48,8 +47,8 @@ log=$(tr '\n' ' ' <"$tmp/fluxpause" 2>/dev/null)
 fail=0
 check() { if [[ $2 == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; fail=1; fi; }
 first=${log%%step1*}; mid=${log#*step1 }; mid=${mid%%step2*}; last=${log#*step2 }
-check "first read checks Flux" "$([[ $first == *status* ]] && echo yes || echo no)" yes
+check "first read does not spawn flux-pause.sh" "$([[ $first == *status* ]] && echo yes || echo no)" no
 check "a settings write does not run flux-pause.sh" "$mid" ""
-check "an incognito switch does" "$([[ $last == *status* ]] && echo yes || echo no)" yes
+check "an incognito switch does not spawn flux-pause.sh from bar widget" "$([[ $last == *status* ]] && echo yes || echo no)" no
 [[ $fail == 0 ]] || { echo "log: $log"; grep -E "BARFLUX|rror" "$tmp/out"; }
 exit $fail

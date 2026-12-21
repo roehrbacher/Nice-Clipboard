@@ -105,31 +105,30 @@ function addEntry(history, entry, limit) {
   if (!normalized) return pruneToLimit(values, max)
 
   var key = entryKey(normalized)
+  var next = [normalized]
   for (var i = 0; i < values.length; i++) {
     var existing = normalizeEntry(values[i])
-    // A pinned entry keeps its place, so the dragged pin order stays put.
-    // A re-copied image keeps the text already read from it.
-    if (existing && entryKey(existing) === key && existing.scanned && !normalized.scanned) {
-      if (existing.ocr) normalized.ocr = existing.ocr
-      if (existing.qr) normalized.qr = existing.qr
-      normalized.scanned = true
-      if (existing.scanv) normalized.scanv = existing.scanv
+    if (!existing) continue
+    if (entryKey(existing) === key) {
+      // A pinned entry keeps its place, so the dragged pin order stays put.
+      // A re-copied image keeps the text already read from it.
+      if (existing.scanned && !normalized.scanned) {
+        if (existing.ocr) normalized.ocr = existing.ocr
+        if (existing.qr) normalized.qr = existing.qr
+        normalized.scanned = true
+        if (existing.scanv) normalized.scanv = existing.scanv
+      }
+      // Pasting it from the history re-copies plain text: keep its HTML.
+      if (existing.html && !normalized.html) normalized.html = existing.html
+      if (existing.pinned) {
+        var kept = values.slice()
+        normalized.pinned = true
+        kept[i] = normalized
+        return pruneToLimit(kept, max)
+      }
+      continue
     }
-    // Pasting it from the history re-copies plain text: keep its HTML.
-    if (existing && entryKey(existing) === key && existing.html && !normalized.html) normalized.html = existing.html
-    if (existing && entryKey(existing) === key && existing.pinned) {
-      var kept = values.slice()
-      normalized.pinned = true
-      kept[i] = normalized
-      return pruneToLimit(kept, max)
-    }
-  }
-
-  var next = [normalized]
-  for (var j = 0; j < values.length; j++) {
-    var e = normalizeEntry(values[j])
-    if (!e || entryKey(e) === key) continue
-    next.push(e)
+    next.push(existing)
   }
   return pruneToLimit(next, max)
 }
@@ -472,7 +471,9 @@ function decodeFileUri(uri) {
 
 function filePaths(entry) {
   if (!entry || entry.type !== "text") return []
-  var lines = String(entry.text || "").split(/\r?\n/)
+  var s = String(entry.text || "")
+  if (s.indexOf("file://") < 0) return []
+  var lines = s.split(/\r?\n/)
   var paths = []
   for (var i = 0; i < lines.length; i++) {
     if (lines[i].trim() === "") continue
@@ -562,7 +563,10 @@ function displayRows(history, query, limit) {
   var rows = []
 
   for (var i = 0; i < values.length; i++) {
-    var entry = cappedEntry(normalizeEntry(values[i]))
+    if (pinnedRows.length >= max) break
+    var raw = values[i]
+    if (rows.length >= max && !(raw && raw.pinned === true)) continue
+    var entry = cappedEntry(normalizeEntry(raw))
     if (!entry) continue
     if (!matchesFilters(entry, q, now) || !match(searchableText(entry))) continue
     var paths = filePaths(entry)
@@ -571,8 +575,8 @@ function displayRows(history, query, limit) {
     var previewPath = isImage ? String(entry.path || "") : (isFile && paths.length === 1 && isImagePath(paths[0]) ? paths[0] : "")
     var row = {
       entryType: isFile ? "file" : entry.type,
-      fullText: isImage ? "" : fullText(entry),
-      previewText: previewText(entry),
+      fullText: isImage ? "" : (isFile ? paths.join("\n") : String(entry.text || "")),
+      previewText: isImage ? imagePreviewText(entry) : (isFile ? (paths.length === 1 ? fileName(paths[0]) : paths.length + " files") : String(entry.text || "").replace(/\s+/g, " ").trim()),
       previewImage: previewPath,
       path: isImage ? String(entry.path || "") : (isFile && paths.length === 1 ? paths[0] : ""),
       mime: isImage ? String(entry.mime || "image/png") : "text/plain",
@@ -660,8 +664,12 @@ var OCR_LANGUAGES = [
 // History index of the top pinned entry (what the Pinned section
 // shows first), or -1. Used to fill an empty clipboard when the popup opens.
 function firstPinnedIndex(history) {
-  var rows = displayRows(history, "", 200)
-  return rows.length && rows[0].pinned === true ? rows[0].index : -1
+  var values = Array.isArray(history) ? history : []
+  for (var i = 0; i < values.length; i++) {
+    var e = normalizeEntry(values[i])
+    if (e && e.pinned === true) return i
+  }
+  return -1
 }
 
 // Update check (off by default). "1.31.0" > "1.30.0"?
@@ -1169,17 +1177,13 @@ function searchKeyAction(ev) {
 function unpinnedCount(history) {
   var values = Array.isArray(history) ? history : [], n = 0
   for (var i = 0; i < values.length; i++) {
-    var e = normalizeEntry(values[i])
-    if (e && !e.pinned) n++
-  }
-  return n
-}
-
-function pinnedCount(history) {
-  var values = Array.isArray(history) ? history : [], n = 0
-  for (var i = 0; i < values.length; i++) {
-    var e = normalizeEntry(values[i])
-    if (e && e.pinned) n++
+    var v = values[i]
+    if (!v) continue
+    if (typeof v === "string") { if (v.trim().length > 0) n++; continue }
+    if (typeof v !== "object" || v.pinned === true) continue
+    var type = String(v.type || v.kind || "")
+    if (type === "text" && String(v.text || "").trim().length > 0) n++
+    else if (type === "image" && String(v.path || "")) n++
   }
   return n
 }
@@ -1600,9 +1604,32 @@ function slotHistoryIndex(history, n) {
   for (var j = 0; j < values.length && order.length < n; j++) if (values[j] && values[j].pinned !== true) order.push(j)
   return n <= order.length ? order[n - 1] : -1
 }
+// Map of historyIndex -> "Alt+Shift+N" for the at most 10 active slots,
+// computed once per history change for O(1) delegate lookup.
+function slotHintsMap(history) {
+  var values = Array.isArray(history) ? history : []
+  var map = {}
+  var n = 0
+  for (var i = 0; i < values.length && n < 10; i++) {
+    if (values[i] && values[i].pinned === true) { n++; map[i] = "Alt+Shift+" + slotKey(n) }
+  }
+  for (var j = 0; j < values.length && n < 10; j++) {
+    if (values[j] && values[j].pinned !== true) { n++; map[j] = "Alt+Shift+" + slotKey(n) }
+  }
+  return map
+}
 // Slot (1…10) of history entry `index`, or 0.
 function slotOf(history, index) {
-  for (var n = 1; n <= 10; n++) if (slotHistoryIndex(history, n) === index) return n
+  var values = Array.isArray(history) ? history : []
+  if (index < 0 || index >= values.length || !values[index]) return 0
+  var n = 0
+  for (var i = 0; i < values.length && n < 10; i++) {
+    if (values[i] && values[i].pinned === true) { n++; if (i === index) return n }
+  }
+  if (values[index].pinned === true) return 0
+  for (var j = 0; j < values.length && n < 10; j++) {
+    if (values[j] && values[j].pinned !== true) { n++; if (j === index) return n }
+  }
   return 0
 }
 function slotKey(n) { return n === 10 ? "0" : String(n) }
@@ -1672,12 +1699,12 @@ if (typeof module !== "undefined") {
     KEY: KEY,
     searchKeyAction: searchKeyAction,
     slotHint: slotHint,
+    slotHintsMap: slotHintsMap,
     slotHistoryIndex: slotHistoryIndex,
     slotOf: slotOf,
     slotKey: slotKey,
     slotFromKey: slotFromKey,
     unpinnedCount: unpinnedCount,
-    pinnedCount: pinnedCount,
     phoneGlyph: phoneGlyph,
     isModifierKey: isModifierKey,
     deleteAction: deleteAction,

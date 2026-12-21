@@ -37,3 +37,9 @@ function toggle() {
   overlay.toggle()
   return true
 }
+
+function togglePrivate() {
+  if (!overlay) return false
+  overlay.togglePrivate()
+  return true
+}

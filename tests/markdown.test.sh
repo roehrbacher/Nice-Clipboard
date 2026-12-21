@@ -49,6 +49,11 @@ echo '[{"type":"text","text":"just text"}]' >"$tmp/data/timon.clipboard/history.
 check "no html: falls back to the text" "$("$here/clipboard.sh" markdown 0)" "just text"
 # 1.34.1: spaces and parentheses in an image or link target are escaped.
 check "image/link targets with spaces and ( ) stay one target" "$(echo '<p><img src="https://e.x/a b(1).png" alt="pic"> <a href="https://e.x/w_(x)">l</a></p>' | python3 "$here/html2md.py")" '![pic](https://e.x/a%20b%281%29.png) [l](https://e.x/w_%28x%29)'
+# 1.34.6 audit: malformed <ol start> and uppercase javascript:/data: URIs.
+check "malformed ol start falls back to 1" "$(echo '<ol start="abc"><li>one</li><li>two</li></ol>' | python3 "$here/html2md.py")" $'1. one\n2. two'
+check "case-insensitive javascript: and data: stripped" "$(echo '<p><a href="  JAVASCRIPT:alert(1)">click</a><img src=" DATA:image/png;base64,AA==" alt="x"></p>' | python3 "$here/html2md.py")" 'click'
+out_nl=$(printf 'link' | FAKE_TYPES='text/html\ntext/plain\n' FAKE_HTML=$'<a\nhref="https://example.org">link</a>' "$here/capture.sh" text)
+check "multiline HTML formatting tag captured" "$(jq -r '.html // "none"' <<<"$out_nl")" $'<a\nhref="https://example.org">link</a>'
 # 1.18.0: the pasted Markdown is not captured; the entry is restored after.
 D="$tmp/data/timon.clipboard"
 printf '%s' '# Hi' | sha256sum | awk '{print $1}' >"$D/skip-next"

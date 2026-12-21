@@ -107,7 +107,11 @@ class Md(HTMLParser):
             self.out.append("---\n\n")
         elif tag in ("ul", "ol"):
             self.flush("\n")
-            self.lists.append([tag, int(a.get("start") or 1) - 1])
+            try:
+                start = int((a.get("start") or "1").strip() or 1)
+            except ValueError:
+                start = 1
+            self.lists.append([tag, start - 1])
         elif tag == "li":
             self.flush("\n")
             depth = max(0, len(self.lists) - 1)
@@ -141,13 +145,13 @@ class Md(HTMLParser):
                 m += "*"
             self.open_mark(m)
         elif tag == "a":
-            href = a.get("href") or ""
+            href = (a.get("href") or "").strip()
             self.links.append(href)
-            if href and not href.startswith("javascript:"):
+            if href and not href.lower().startswith("javascript:"):
                 self.emit("[")
         elif tag == "img":
-            src = a.get("src") or ""
-            if src and not src.startswith("data:"):
+            src = (a.get("src") or "").strip()
+            if src and not src.lower().startswith("data:"):
                 self.emit("![%s](%s)" % (esc(a.get("alt") or ""), url(src)))
         elif tag == "table":
             self.flush()
@@ -189,7 +193,7 @@ class Md(HTMLParser):
             self.close_mark()
         elif tag == "a":
             href = self.links.pop() if self.links else ""
-            if href and not href.startswith("javascript:"):
+            if href and not href.lower().startswith("javascript:"):
                 self.emit("](%s)" % url(href))
         elif tag in ("td", "th") and self.table is not None and self.cell is not None:
             self.flush()

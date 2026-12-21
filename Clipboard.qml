@@ -45,6 +45,17 @@ Item {
   readonly property bool searchShown: ClipboardHistory.searchShown(filterText, searchExpanded)
   property int selectedIndex: 0
   property bool cursorActive: false
+  // Who moved the cursor row last: "keys" (arrows, Alt+N, typing, Ctrl+Z)
+  // shows the highlight; "pointer" shows it only while the pointer is
+  // physically over pointerRowIndex inside listViewport; "none" (popup just
+  // opened or list just settled) keeps Enter on the cursor row, unlit.
+  property string cursorSource: "none"
+  property int pointerRowIndex: -1
+  property bool pointerGatePrimed: false
+  property real pointerGateX: 0
+  property real pointerGateY: 0
+  property bool listSettling: false
+  Timer { id: listSettleTimer; interval: 150; onTriggered: root.listSettling = false }
   property bool clearConfirmOpen: false
   // Flux details for the settings view (from `flux-cli status --json`).
   property string phoneName: ""
@@ -57,6 +68,30 @@ Item {
   // Clear history counts (and deletes) unpinned items only.
   readonly property int unpinnedCount: ClipboardHistory.unpinnedCount(root.history)
   readonly property int pinnedCount: ClipboardHistory.pinnedCount(root.history)
+  readonly property var slotHints: ClipboardHistory.slotHintsMap(root.history)
+  readonly property var noQueueInfo: ({ n: 0, done: false })
+  // Plain bounded cache keyed by prefixed text (never WeakMap: Qt 6 QV4's
+  // WeakMap in a QML property var can segfault across GC sweeps).
+  property var clipKeyCache: ({})
+  property int clipKeyCacheCount: 0
+  function clipKeyCached(entry) {
+    if (!entry) return ""
+    if (entry.type !== "text") return ClipboardHistory.clipKeyOf(entry, Qt.md5)
+    var t = String(entry.text || "")
+    if (!t) return ""
+    if (t.length > 65536) return "text:" + Qt.md5(t)
+    var slot = "k:" + t
+    var cached = root.clipKeyCache[slot]
+    if (cached !== undefined) return cached
+    if (root.clipKeyCacheCount >= 512) {
+      root.clipKeyCache = ({})
+      root.clipKeyCacheCount = 0
+    }
+    var k = "text:" + Qt.md5(t)
+    root.clipKeyCache[slot] = k
+    root.clipKeyCacheCount++
+    return k
+  }
   readonly property string phoneIcon: ClipboardHistory.phoneIconState(root.fluxState, root.phoneOnline)
   readonly property string fluxStatusText: !root.fluxPresent ? "not installed"
     : (root.fluxPaused ? "paused (incognito)"
@@ -114,6 +149,13 @@ Item {
     // the clear-history question and an armed delete.
     root.disarmDelete()
     root.clearConfirmOpen = false
+    root.actionFocus = -1
+    versionHideTimer.stop()
+    root.topRowHovered = false
+    root.versionShown = false
+    root.cursorSource = "none"
+    root.pointerRowIndex = -1
+    root.pointerGatePrimed = false
     // A press never outlives the popup (rebuilds wait for its end).
     if (root.dragRow >= 0) root.dragEnd()
     if (root.ocrDemoShown) { root.ocrDemoArg = ""; root.ocrDemoShown = false }
@@ -217,10 +259,9 @@ Item {
       if (root.ocrInstalling === "") { root.ocrAwaitingLangs = false; ocrWatchTimer.stop() }
     }
     if (root.ocrInstalling === "" || root.ocrInfo.installed.indexOf(root.ocrInstalling) < 0) return
-    ocrWatchTimer.stop()
-    root.ocrAwaitingLangs = false
     root.notify("󰄬", root.ocrInstallingName + " text recognition installed", "Screenshots and images copied from now on are read in " + root.ocrInstallingName + " too.", 6000)
     root.ocrInstalling = ""
+    if (root.ocrRemoving === "") { root.ocrAwaitingLangs = false; ocrWatchTimer.stop() }
   }
   function dismissOcrSuggestion(code) {
     if (root.ocrDemo && root.ocrDemo.code === code) { root.ocrDemoArg = ""; return }
@@ -317,23 +358,40 @@ Item {
   // Compact rows like the Wi-Fi list: one line plus a small padding.
   property int rowHeight: Math.max(Style.space(30), Style.font.title + Style.spacing.rowPaddingX + Style.space(6))
 
+  property real lastOcrLangCheckMs: 0
+  property real lastMapsCheckMs: 0
   // ---- open / close (shell host API) ------------------------------------
   function open(payloadJson) {
+    var nowMs = Date.now()
     if (root.ready) { queueFile.reload(); if (!queueStatusProc.running) queueStatusProc.running = true }
     if (root.ready && !clipKeyProc.running) clipKeyProc.running = true
     // Paths may have appeared/vanished since last time.
+    root.pathEpoch++
     root.pathInfo = ({})
-    root.pathSingle = false
-    mapsCheckProc.running = true
-    // The OCR banner needs the languages on every open (cheap).
-    if (!ocrLangProc.running) ocrLangProc.running = true
+    root.pathQueue = []
+    if (!mapsCheckProc.running && nowMs - root.lastMapsCheckMs >= 60000) {
+      root.lastMapsCheckMs = nowMs
+      mapsCheckProc.running = true
+    }
+    // Check OCR languages on first open, every 5 min, or while a demo/job is active.
+    if (!ocrLangProc.running && (root.lastOcrLangCheckMs === 0 || nowMs - root.lastOcrLangCheckMs >= 300000
+        || root.ocrDemoArg !== "" || root.ocrInstalling !== "" || root.ocrRemoving !== "")) {
+      root.lastOcrLangCheckMs = nowMs
+      ocrLangProc.running = true
+    }
     root.maybeCheckUpdate()
     root.opened = true
+    root.actionFocus = -1
+    versionHideTimer.stop()
+    root.topRowHovered = false
+    root.versionShown = false
     root.filterText = ""
     root.searchExpanded = false
     root.selectedIndex = 0
     root.cursorActive = true
-    root.disarmPointer()
+    root.cursorSource = "none"
+    root.pointerRowIndex = -1
+    root.pointerGatePrimed = false
     if (root.dragRow >= 0) root.dragEnd()
     root.rebuildDisplay()
     if (root.fluxPresent && !statusProc.running) statusProc.running = true
@@ -364,6 +422,8 @@ Item {
   function closeSettingsWindow() {
     root.settingsKeysRef = null
     root.settingsPaneFlickRef = null
+    uninstallArmTimer.stop()
+    clearArmTimer.stop()
     root.uninstallArmed = ""
     root.clearArmed = false
     settingsWindowLoader.active = false
@@ -391,7 +451,7 @@ Item {
   readonly property string repoUrl: "https://github.com/roehrbacher/Nice-Clipboard"
   // Kept equal to manifest.json by tests/version.test.sh; the manifest
   // read below sets it again at load (1.34.3, like Auto Brightness 2.17.0).
-  property string pluginVersion: "1.34.5"
+  property string pluginVersion: "1.34.6"
   // 1.34.3: hovering the popup's top row fades in the version next to the
   // heading (panel rule 15, copied from Auto Brightness 2.17.0).
   property bool topRowHovered: false
@@ -405,7 +465,7 @@ Item {
     id: manifestView
     // Qt.resolvedUrl is file:///path; FileView wants a filesystem path.
     path: {
-      var u = String(Qt.resolvedUrl("manifest.json"))
+      var u = decodeURIComponent(String(Qt.resolvedUrl("manifest.json")))
       return u.indexOf("file://") === 0 ? u.slice(7) : u
     }
     blockLoading: true
@@ -630,7 +690,6 @@ Item {
 
   // ---- incognito (private) mode -------------------------------------------
   function setPrivate(value, notify) {
-    var fluxWasPaused = root.fluxPaused
     // Leaving incognito starts the phone quarantine (see below).
     if (root.privateMode && !value) { root.fluxResumeMs = Date.now(); root.fluxOnlineMs = 0; fluxResumePoll.restart() }
     else if (value) { root.fluxResumeMs = 0; root.quarantinePending = []; fluxResumePoll.stop() }
@@ -695,7 +754,9 @@ Item {
     var stamped = ClipboardHistory.stampMissing(read.history, Date.now())
     root.history = ClipboardHistory.pruneToLimit(stamped.history, root.historyLimit)
     root.historyLoaded = true
+    root.imagePruneNeeded = true
     if (!root.pruneOld() && stamped.changed) root.saveHistory()
+    else if (root.imagePruneNeeded && !root.undoStackHasImage()) { root.imagePruneNeeded = false; pruneTimer.restart() }
     if (root.opened) root.rebuildDisplay(true)
     root.queueScans()
     // Copies that arrived while the file was still being read.
@@ -786,10 +847,15 @@ Item {
 
   // Deletes unpinned entries older than keepDays; true when it saved.
   property bool historyLoaded: false
+  property bool imagePruneNeeded: false
+  function undoStackHasImage() {
+    return root.undoStack.some(function(u) { return u.entry && u.entry.type === "image" && u.kind !== "pin" })
+  }
   function pruneOld() {
     if (!root.historyLoaded) return false
     var kept = ClipboardHistory.pruneByAge(root.history, root.keepDays, Date.now())
     if (kept.length === root.history.length) return false
+    root.imagePruneNeeded = true
     root.history = kept
     root.saveHistory()
     if (root.opened) root.rebuildDisplay(true)
@@ -821,7 +887,10 @@ Item {
     if (!root.historyLoaded || root.historyBlocked) return
     historyFile.setText(JSON.stringify(root.history) + "\n")
     // Image files of deleted items stay while Ctrl+Z can bring them back.
-    if (!root.undoStack.some(function(u) { return u.entry && u.entry.type === "image" && u.kind !== "pin" })) pruneTimer.restart()
+    if (root.imagePruneNeeded && !root.undoStackHasImage()) {
+      root.imagePruneNeeded = false
+      pruneTimer.restart()
+    }
   }
 
   // Phone items sent during incognito. Incognito stops fluxd; the
@@ -877,9 +946,12 @@ Item {
   }
   function storeEntry(entry) {
     if (!root.historyLoaded) { root.earlyEntries = root.earlyEntries.concat([entry]); return }
-    root.currentClipKey = ClipboardHistory.clipKeyOf(entry, Qt.md5)
+    root.currentClipKey = root.clipKeyCached(entry)
     entry.at = Date.now()  // copy time: day headings and auto-delete
-    root.history = ClipboardHistory.pruneByAge(ClipboardHistory.addEntry(root.history, entry, root.historyLimit), root.keepDays, Date.now())
+    var prev = root.history
+    var next = ClipboardHistory.pruneByAge(ClipboardHistory.addEntry(prev, entry, root.historyLimit), root.keepDays, Date.now())
+    if (next.length <= prev.length && prev.some(function(e) { return e && e.type === "image" })) root.imagePruneNeeded = true
+    root.history = next
     root.saveHistory()
     if (root.opened) root.rebuildDisplay(true)
     if (entry.type === "image") root.queueScans()
@@ -931,22 +1003,23 @@ Item {
   // check icon), a second click within 3 s deletes. It disarms when the
   // mouse leaves it or the popup closes. Del on the keyboard: pinned rows
   // arm first, unpinned ones go at once. Ctrl+Z brings deleted items back.
-  function requestDelete(index, byClick) {
+  function requestDelete(index, byClick, fromPointer) {
     if (index < 0 || index >= displayModel.count) return
     var row = displayModel.get(index)
     var armed = root.armedDeleteIndex === row.historyIndex
     if (ClipboardHistory.deleteAction(row.pinned || byClick === true, armed) === "arm") {
-      root.selectAbsolute(index)
+      root.selectAbsolute(index, fromPointer === true ? "pointer" : "keys")
       root.armedDeleteIndex = row.historyIndex
       armTimer.restart()
       return
     }
     root.disarmDelete()
-    root.removeDisplayIndex(index)
+    root.removeDisplayIndex(index, fromPointer === true)
   }
 
   function requestClearHistory() {
     if (root.unpinnedCount === 0) return
+    root.beginListSettle(false)
     clearConfirm.selectedIndex = 1
     root.clearConfirmOpen = true
   }
@@ -963,8 +1036,9 @@ Item {
     // unpinned item goes on top without being copied).
     // Unknown key (not read yet): the old rule, the top entry.
     var currentWasUnpinned = root.currentClipKey !== ""
-      ? root.history.some(function(e) { return e && !e.pinned && ClipboardHistory.clipKeyOf(e, Qt.md5) === root.currentClipKey })
+      ? root.history.some(function(e) { return e && !e.pinned && root.clipKeyCached(e) === root.currentClipKey })
       : root.history.length > 0 && !root.history[0].pinned
+    if (root.history.some(function(e) { return e && !e.pinned && e.type === "image" })) root.imagePruneNeeded = true
     root.history = ClipboardHistory.clearHistory(root.history)
     root.saveHistory()
     if (currentWasUnpinned && !root.privateMode) Quickshell.execDetached([root.helper, "clear"])
@@ -984,8 +1058,9 @@ Item {
   property bool clearArmed: false
   Timer { id: clearArmTimer; interval: 3000; onTriggered: root.clearArmed = false }
   function requestClearFromSettings() {
-    if (root.unpinnedCount === 0) { root.clearArmed = false; return }
+    if (root.unpinnedCount === 0) { clearArmTimer.stop(); root.clearArmed = false; return }
     if (!root.clearArmed) { root.clearArmed = true; clearArmTimer.restart(); return }
+    clearArmTimer.stop()
     root.clearArmed = false
     root.clearUnpinned()
   }
@@ -1011,19 +1086,23 @@ Item {
     root.disarmPointer()
     root.disarmDelete()
     root.cursorActive = true
+    root.cursorSource = "keys"
     root.reselectHistoryIndex = r.index
     root.rebuildDisplay(true, r.index, true)
     return true
   }
 
-  function removeDisplayIndex(index) {
+  function removeDisplayIndex(index, fromPointer) {
     if (index < 0 || index >= displayModel.count) return
     var row = displayModel.get(index)
-    root.undoStack = ClipboardHistory.pushUndo(root.undoStack, root.history[row.historyIndex], row.historyIndex)
+    var removed = root.history[row.historyIndex]
+    if (removed && removed.type === "image") root.imagePruneNeeded = true
+    root.undoStack = ClipboardHistory.pushUndo(root.undoStack, removed, row.historyIndex)
     // Only the history changes; the system clipboard is left as it is.
     root.history = ClipboardHistory.removeEntryAt(root.history, row.historyIndex)
     root.saveHistory()
 
+    if (fromPointer === true) root.beginListSettle(true)
     if (displayModel.count <= 1) {
       root.selectedIndex = 0
       root.cursorActive = false
@@ -1034,7 +1113,7 @@ Item {
     root.rebuildDisplay(true)
   }
 
-  function togglePinDisplayIndex(index) {
+  function togglePinDisplayIndex(index, fromPointer) {
     if (index < 0 || index >= displayModel.count) return
     var row = displayModel.get(index)
     var historyIndex = row.historyIndex
@@ -1048,6 +1127,7 @@ Item {
     root.history = row.pinned ? ClipboardHistory.unpinToTop(root.history, historyIndex, Date.now())
                               : ClipboardHistory.pinToEnd(root.history, historyIndex)
     root.saveHistory()
+    if (fromPointer === true) root.beginListSettle(true)
     root.rebuildDisplay(true, historyIndex)
     for (var i = 0; neighbourKey !== "" && i < displayModel.count; i++) {
       if (root.rowKey(displayModel.get(i)) === neighbourKey) { root.selectedIndex = i; break }
@@ -1119,6 +1199,7 @@ Item {
     root.dragMoved = false
     root.dragHistoryIndex = -1
     root.dragHistory = []
+    resultList.interactive = true
     if (root.rebuildPending) root.rebuildDisplay(true)
   }
 
@@ -1131,6 +1212,7 @@ Item {
     root.dragMoved = false
     root.dragHistoryIndex = -1
     root.dragHistory = []
+    resultList.interactive = true
     var nowPinned = false
     var order = []
     for (var i = 0; i < displayModel.count; i++) {
@@ -1158,7 +1240,7 @@ Item {
     // reorderPinned keeps each slot's history position, so the dragged
     // entry now sits at the old index of whichever pinned row took its place.
     for (var j = 0; j < order.length; j++) {
-      if (order[j] === historyIndex) { root.selectAbsolute(j); break }
+      if (order[j] === historyIndex) { root.selectAbsolute(j, "pointer"); break }
     }
   }
 
@@ -1184,7 +1266,7 @@ Item {
     var n = ClipboardHistory.remapIndexes(root.dragHistory, root.history, [root.dragHistoryIndex])[0]
     var at = -1
     for (var i = 0; n >= 0 && i < displayModel.count; i++) if (displayModel.get(i).historyIndex === n) { at = i; break }
-    if (at < 0) { root.dragRow = -1; root.dragHistoryIndex = -1; root.dragHistory = []; return }
+    if (at < 0) { root.dragRow = -1; root.dragHistoryIndex = -1; root.dragHistory = []; resultList.interactive = true; return }
     var r = displayModel.get(at)
     root.dragRow = at
     root.dragOrigIndex = at
@@ -1249,7 +1331,7 @@ Item {
         copyWifi: row.imageActions ? row.imageActions.wifi === true : false,
         ocrText: row.imageActions ? row.imageActions.ocr : "",
         ocrTip: row.imageActions ? row.imageActions.ocrTip : "",
-        clipKey: ClipboardHistory.clipKeyOf(root.history[row.index], Qt.md5),
+        clipKey: root.clipKeyCached(root.history[row.index]),
         hasMarkdown: row.hasMarkdown === true,
         historyIndex: row.index
       })
@@ -1258,6 +1340,11 @@ Item {
     var firstDay = ""
     for (var f = 0; f < items.length; f++) if (!items[f].pinned) { firstDay = items[f].sectionName; break }
     root.firstHistorySection = pinnedCount > 0 && root.filterText === "" ? firstDay : ""
+    root.actionFocus = -1
+    // Rows may move under a resting pointer: end any pointer highlight and
+    // disable the 60 ms colour fade here, before syncModel moves delegates,
+    // and anchor the pointer gate so hover only returns on real movement.
+    if (!(root.dragRow >= 0 && root.dragMoved)) root.beginListSettle(false)
     root.syncModel(items)
 
     if (root.reselectHistoryIndex >= 0) {
@@ -1312,6 +1399,7 @@ Item {
   readonly property string homeDir: Quickshell.env("HOME") || ""
   property var pathInfo: ({})
   property var pathQueue: []
+  property int pathEpoch: 0
   property bool mapsWebApp: false
   function queuePathCheck(p) {
     if (root.pathQueue.indexOf(p) < 0) root.pathQueue.push(p)
@@ -1322,39 +1410,38 @@ Item {
     interval: 1
     onTriggered: {
       if (pathCheckProc.running || root.pathQueue.length === 0) { if (root.pathQueue.length) restart(); return }
-      var n = root.pathSingle ? 1 : 200
-      pathCheckProc.batch = root.pathQueue.slice(0, n)
-      root.pathQueue = root.pathQueue.slice(n)
-      pathCheckProc.command = ["stat", "-L", "--printf", "%F\n"].concat(["--"]).concat(pathCheckProc.batch)
-      pathCheckProc.out = ""
+      pathCheckProc.batch = root.pathQueue.slice(0, 200)
+      pathCheckProc.epoch = root.pathEpoch
+      root.pathQueue = root.pathQueue.slice(200)
+      // Single subprocess using bash builtins (follows symlinks like stat -L):
+      // emits exactly one line ("d", "f", or "-") per path even when some
+      // paths are missing, avoiding per-path subprocess storms.
+      pathCheckProc.command = ["bash", "-c",
+        'for p in "$@"; do if [[ -d $p ]]; then echo d; elif [[ -e $p ]]; then echo f; else echo -; fi; done',
+        "pathcheck"].concat(pathCheckProc.batch)
       pathCheckProc.running = true
     }
   }
   Process {
     id: pathCheckProc
     property var batch: []
-    property string out: ""
-    // stat prints one line per existing path; missing ones only go to
-    // stderr, so each path is checked on its own when the batch has gaps.
-    stdout: SplitParser { onRead: function(line) { pathCheckProc.out += line + "\n" } }
-    onExited: function(code) {
-      var lines = pathCheckProc.out.split("\n").filter(function(x) { return x !== "" })
-      var info = root.pathInfo
-      if (code === 0 && lines.length === batch.length) {
-        for (var i = 0; i < batch.length; i++) info[batch[i]] = lines[i] === "directory" ? "d" : "f"
-      } else if (batch.length === 1) {
-        info[batch[0]] = code === 0 ? (lines[0] === "directory" ? "d" : "f") : "-"
-      } else {
-        for (var j = 0; j < batch.length; j++) root.pathQueue.push(batch[j])
-        root.pathSingle = true
+    property int epoch: 0
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (pathCheckProc.epoch !== root.pathEpoch) return
+        var lines = String(text || "").split("\n")
+        var info = root.pathInfo
+        for (var i = 0; i < pathCheckProc.batch.length; i++) {
+          var v = lines[i]
+          info[pathCheckProc.batch[i]] = v === "d" || v === "f" ? v : "-"
+        }
+        root.pathInfo = info
+        root.applyPathInfo()
       }
-      root.pathInfo = info
-      root.applyPathInfo()
-      if (root.pathQueue.length) pathCheckTimer.restart()
     }
+    onExited: if (root.pathQueue.length) pathCheckTimer.restart()
   }
-  property bool pathSingle: false
-  onPathSingleChanged: if (pathSingle) pathCheckTimer.interval = 1
   function applyPathInfo() {
     for (var i = 0; i < displayModel.count; i++) {
       var r = displayModel.get(i)
@@ -1393,6 +1480,8 @@ Item {
     root.disarmDelete()
     if (displayModel.count === 0) return
     root.disarmPointer()
+    root.pointerRowIndex = -1
+    root.cursorSource = "keys"
     if (!cursorActive) {
       cursorActive = true
       selectedIndex = delta < 0 ? displayModel.count - 1 : 0
@@ -1402,11 +1491,21 @@ Item {
     resultList.positionViewAtIndex(selectedIndex, ListView.Contain)
   }
 
-  function selectAbsolute(index) {
+  // source: who moved it ("keys" lights the row; "pointer" only while the
+  // pointer is physically over it).
+  function selectAbsolute(index, source) {
     if (displayModel.count === 0) return
-    root.disarmPointer()
+    var src = source || "keys"
+    var clamped = Math.max(0, Math.min(index, displayModel.count - 1))
     root.cursorActive = true
-    root.selectedIndex = Math.max(0, Math.min(index, displayModel.count - 1))
+    root.cursorSource = src
+    root.selectedIndex = clamped
+    if (src === "pointer") {
+      root.pointerRowIndex = listHover.hovered && root.rowIndexAtViewport(listHover.point.position.x, listHover.point.position.y) === clamped ? clamped : -1
+    } else {
+      root.pointerRowIndex = -1
+      root.disarmPointer()
+    }
     if (root.armedDeleteIndex !== -1 && displayModel.get(root.selectedIndex).historyIndex !== root.armedDeleteIndex) root.disarmDelete()
     resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
   }
@@ -1431,17 +1530,61 @@ Item {
     root.filterText = nextFilter
     root.selectedIndex = 0
     root.cursorActive = true
+    root.cursorSource = nextFilter !== "" ? "keys" : "none"
     root.disarmPointer()
     root.rebuildDisplay()
   }
 
-  function disarmPointer() { pointerGate.reset() }
+  // Anchor the pointer move gate to the current viewport pointer position (if
+  // inside the list) so synthetic hover events after a list mutation/scroll
+  // are ignored, while a single deliberate >1 px move lights the row under it.
+  function disarmPointer() {
+    if (listHover.hovered) {
+      root.pointerGateX = listHover.point.position.x
+      root.pointerGateY = listHover.point.position.y
+      root.pointerGatePrimed = true
+    } else {
+      root.pointerGatePrimed = false
+    }
+  }
 
-  function selectFromPointer(index, item, mouse) {
-    if (!pointerGate.moved(item, mouse)) return
-    if (root.armedDeleteIndex !== -1 && index !== root.selectedIndex) root.disarmDelete()
+  function beginListSettle(clearKeys) {
+    root.listSettling = true
+    listSettleTimer.restart()
+    root.pointerRowIndex = -1
+    if (clearKeys || root.cursorSource === "pointer") root.cursorSource = "none"
+    root.disarmPointer()
+  }
+
+  function rowIndexAtViewport(vx, vy) {
+    if (topButton.visible && vx >= topButton.x && vx < topButton.x + topButton.width
+        && vy >= topButton.y && vy < topButton.y + topButton.height) return -1
+    var cp = listViewport.mapToItem(resultList.contentItem, vx, vy)
+    return resultList.indexAt(cp.x, cp.y)
+  }
+
+  function handleListPointerMove(vx, vy) {
+    if (root.clearConfirmOpen || (root.dragRow >= 0 && root.dragMoved)) return
+    if (!root.pointerGatePrimed) {
+      root.pointerGateX = vx
+      root.pointerGateY = vy
+      root.pointerGatePrimed = true
+      return
+    }
+    if (Math.abs(vx - root.pointerGateX) <= 1 && Math.abs(vy - root.pointerGateY) <= 1) return
+    root.pointerGateX = vx
+    root.pointerGateY = vy
+    var idx = root.rowIndexAtViewport(vx, vy)
+    if (idx < 0) {
+      root.pointerRowIndex = -1
+      if (root.cursorSource === "pointer") root.cursorSource = "none"
+      return
+    }
+    if (root.armedDeleteIndex !== -1 && idx !== root.selectedIndex) root.disarmDelete()
+    root.pointerRowIndex = idx
     root.cursorActive = true
-    root.selectedIndex = index
+    root.cursorSource = "pointer"
+    root.selectedIndex = idx
   }
 
   // ---- actions ----------------------------------------------------------
@@ -1528,15 +1671,15 @@ Item {
     return ClipboardHistory.rowActionNames(row.historyIndex === root.armedDeleteIndex, root.phoneOnline, row.entryType === "text", row.linkKind, row.copyText !== "", row.hasMarkdown, row.ocrText !== "")
   }
 
-  function runRowAction(name, index, byClick) {
+  function runRowAction(name, index, byClick, fromPointer) {
     if (name === "link") root.openLinkIndex(index)
     else if (name === "copytext") root.copyImageText(index)
     else if (name === "markdown") root.runOnIndex(index, "paste-md")
     else if (name === "plaintext") root.runOnIndex(index, "paste")
     else if (name === "ocrtext") root.copyOcrText(index)
     else if (name === "send") root.sendIndex(index)
-    else if (name === "pin") root.togglePinDisplayIndex(index)
-    else if (name === "delete") root.requestDelete(index, byClick === true)
+    else if (name === "pin") root.togglePinDisplayIndex(index, fromPointer === true)
+    else if (name === "delete") root.requestDelete(index, byClick === true, fromPointer === true)
   }
 
   onSelectedIndexChanged: root.actionFocus = -1
@@ -1567,8 +1710,10 @@ Item {
       })
       var pressed = step.trigger ? root.focusedAction : ""
       root.actionFocus = step.focus
-      // Enter on a focused button = a click (delete arms first).
-      if (pressed) root.runRowAction(pressed, root.selectedIndex, true)
+      if (step.consumed) { root.pointerRowIndex = -1; root.cursorSource = "keys" }
+      // Enter on a focused button = arms delete first like a click, while
+      // keeping keyboard cursor mode.
+      if (pressed) root.runRowAction(pressed, root.selectedIndex, true, false)
       if (step.consumed) { event.accepted = true; return }
     }
     var slot = ClipboardHistory.slotFromKey(event.nativeScanCode, event.key)
@@ -1614,7 +1759,7 @@ Item {
       if (root.cursorActive && alt) root.openIndex(root.selectedIndex)
       else if (root.cursorActive && shift) root.copyIndex(root.selectedIndex)
       else if (root.cursorActive) root.activateIndex(root.selectedIndex)
-      else if (displayModel.count > 0) root.cursorActive = true
+      else if (displayModel.count > 0) { root.cursorActive = true; root.pointerRowIndex = -1; root.cursorSource = "keys" }
       break
     default:
       return
@@ -1737,7 +1882,7 @@ Item {
     var i = ClipboardHistory.firstPinnedIndex(root.history)
     if (i < 0) return
     Quickshell.execDetached([root.helper, "copy", String(i)])
-    root.currentClipKey = ClipboardHistory.clipKeyOf(root.history[i], Qt.md5)
+    root.currentClipKey = root.clipKeyCached(root.history[i])
   }
 
   // Direct feedback POST (only with feedbackEndpoint set). The text
@@ -1786,6 +1931,8 @@ Item {
         var st = null
         try { st = t ? JSON.parse(t) : null } catch (e) { st = null }
         root.queueRunning = st && st.count > 0 ? { pos: Number(st.pos || 0), count: Number(st.count) } : null
+        if (!root.queueRunning) root.runningKeys = []
+        else if (root.runningKeys.length === 0) queueFile.reload()
       }
     }
   }
@@ -1808,11 +1955,6 @@ Item {
   Component.onDestruction: { Bridge.clearOverlay(root); root.removeGlobalKeysIfGone(); root.resumeFluxIfGone() }
 
   ListModel { id: displayModel }
-
-  PointerMoveGate {
-    id: pointerGate
-    referenceItem: resultList
-  }
 
   FileView {
     id: historyFile
@@ -2021,6 +2163,45 @@ Item {
             width: parent.width
             height: Math.max(hero.implicitHeight, root.headerHeight)
 
+            // Locate PanelHero's actual rendered title item so the version
+            // label and search box track Style.heroTitleInset(iconWidth),
+            // icon changes (incognito) and title elision without hardcoded
+            // spacing assumptions.
+            property Item heroTitleItem: null
+            function findHeroTitle(item) {
+              if (!item) return null
+              var kids = item.children || []
+              for (var i = 0; i < kids.length; i++) {
+                var k = kids[i]
+                if (k && k.text === "Clipboard" && k.font !== undefined) return k
+                var nested = findHeroTitle(k)
+                if (nested) return nested
+              }
+              return null
+            }
+            readonly property real titleLeft: {
+              if (heroTitleItem) {
+                var x = 0
+                for (var p = heroTitleItem; p && p !== headerRow; p = p.parent) x += p.x
+                return x
+              }
+              var iw = fallbackIconMetrics.advanceWidth
+              var inset = typeof Style.heroTitleInset === "function" ? Style.heroTitleInset(iw) : Style.space(14)
+              return hero.x + iw + inset
+            }
+            readonly property real titleRight: titleLeft + (heroTitleItem ? heroTitleItem.width : fallbackTitleMetrics.advanceWidth)
+            readonly property real titleCenterY: {
+              if (heroTitleItem) {
+                var y = 0
+                for (var p = heroTitleItem; p && p !== headerRow; p = p.parent) y += p.y
+                return y + heroTitleItem.height / 2
+              }
+              return hero.y + hero.height / 2
+            }
+            readonly property real versionX: titleRight + Style.space(8)
+            readonly property real versionRightLimit: heroTrailing.width > 0 ? heroTrailing.x - Style.space(8) : width
+            readonly property real versionMaxWidth: Math.max(0, versionRightLimit - versionX)
+
             // Passive: never grabs, so the search button, incognito badge
             // and the search field still get every click.
             HoverHandler {
@@ -2028,41 +2209,18 @@ Item {
               onHoveredChanged: root.topRowHovered = hovered
             }
 
-            // Invisible probes so the version lines up with PanelHero's title
-            // (icon + 14 px, then the heading), as in Auto Brightness.
-            Text {
-              id: titleProbe
-              visible: false
-              textFormat: Text.PlainText
-              text: "Clipboard"
+            TextMetrics {
+              id: fallbackIconMetrics
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.display
+              text: hero.iconGlyph
+            }
+            TextMetrics {
+              id: fallbackTitleMetrics
               font.family: root.fontFamily
               font.pixelSize: Style.font.title
               font.bold: true
-            }
-            Text {
-              id: iconProbe
-              visible: false
-              textFormat: Text.PlainText
-              text: hero.iconGlyph
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.display
-            }
-            Text {
-              id: metaProbe
-              visible: false
-              textFormat: Text.PlainText
-              text: "A"
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              font.bold: true
-              font.letterSpacing: 1.2
-            }
-
-            TextMetrics {
-              id: heroIconMetrics
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.display
-              text: hero.iconGlyph
+              text: "Clipboard"
             }
 
             PanelHero {
@@ -2076,6 +2234,7 @@ Item {
               meta: root.searchShown ? "" : root.heroMeta
               foreground: root.foreground
               fontFamily: root.fontFamily
+              Component.onCompleted: headerRow.heroTitleItem = headerRow.findHeroTitle(hero)
               iconComponent: Component {
                 Text {
                   objectName: "clipHeroIcon"
@@ -2088,20 +2247,23 @@ Item {
               }
             }
 
-            // v1.34.3 next to the heading: colour-dimmed, fades in on top-row
-            // hover. Not while searching: the field replaces the heading.
+            // Version next to the heading: colour-dimmed, fades in on top-row
+            // hover. Clamped before heroTrailing so it never collides with
+            // either the heading or the incognito badge / search button.
             Text {
               id: versionLabel
               objectName: "clipVersion"
-              visible: !root.searchShown
+              visible: !root.searchShown && headerRow.versionMaxWidth > 0
               textFormat: Text.PlainText
               text: root.pluginVersion ? "v" + root.pluginVersion : ""
               color: root.dimText
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
+              width: Math.min(implicitWidth, headerRow.versionMaxWidth)
               opacity: root.versionShown ? 1 : 0
-              x: hero.x + iconProbe.implicitWidth + Style.space(14) + titleProbe.implicitWidth + Style.space(8)
-              y: hero.y + (hero.height - titleProbe.height - Style.space(2) - metaProbe.height) / 2 + (titleProbe.height - height) / 2
+              x: headerRow.versionX
+              y: headerRow.titleCenterY - height / 2
               Behavior on opacity {
                 NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
               }
@@ -2196,7 +2358,7 @@ Item {
               visible: root.searchShown
               // While searching, the field takes the place of the title.
               anchors.left: parent.left
-              anchors.leftMargin: heroIconMetrics.advanceWidth + Style.space(14)
+              anchors.leftMargin: headerRow.titleLeft
               anchors.right: heroTrailing.left
               anchors.rightMargin: heroTrailing.width > 0 ? Style.space(12) : 0
               anchors.verticalCenter: parent.verticalCenter
@@ -3106,9 +3268,28 @@ Item {
             anchors.fill: parent
 
             Item {
+              id: listViewport
               width: parent.width
               height: parent.height
               clip: true
+
+              // Single stationary pointer tracker for the whole list (buttons
+              // included). Unlike per-delegate HoverHandlers, this never moves
+              // when delegates shift on pin/unpin/delete/scroll, so stale hover
+              // cannot linger on a moved-away row.
+              HoverHandler {
+                id: listHover
+                onHoveredChanged: {
+                  if (!hovered) {
+                    root.pointerRowIndex = -1
+                    root.pointerGatePrimed = false
+                    if (root.cursorSource === "pointer" && !root.dragMoved) root.cursorSource = "none"
+                  }
+                }
+                onPointChanged: {
+                  if (hovered) root.handleListPointerMove(point.position.x, point.position.y)
+                }
+              }
 
               // "Top" button (like Telegram): shows once scrolled down a bit,
               // stock control fill/border, scrolls smoothly back to the top.
@@ -3188,6 +3369,10 @@ Item {
                 boundsBehavior: Flickable.StopAtBounds
                 flickDeceleration: 2500
                 maximumFlickVelocity: 6000
+                onContentYChanged: {
+                  if ((root.cursorSource === "pointer" || root.pointerRowIndex >= 0) && !(root.dragRow >= 0 && root.dragMoved))
+                    root.beginListSettle(false)
+                }
 
                 KineticScroll {
                   flickable: resultList
@@ -3414,18 +3599,42 @@ Item {
                   readonly property bool onClipboard: clipKey !== "" && clipKey === root.currentClipKey
                   required property string path
                   required property bool hasMarkdown
-                  readonly property var queueInfo: root.queueBadge(row, root.queueKeys, root.queueRunning, root.runningKeys, root.history)
+                  readonly property var queueInfo: root.queueKeys.length > 0 || root.queueRunning ? root.queueBadge(row, root.queueKeys, root.queueRunning, root.runningKeys, root.history) : root.noQueueInfo
                   readonly property int queueNo: queueInfo.n
 
-                  readonly property bool hasCursor: root.cursorActive && (root.dragRow >= 0 && root.dragHistoryIndex >= 0 ? historyIndex === root.dragHistoryIndex : index === root.selectedIndex)
+                  // The cursor row (keyboard / last pointer pick); drawn only when lit.
+                  readonly property bool cursorRow: root.cursorActive && (root.dragRow >= 0 && root.dragHistoryIndex >= 0 ? historyIndex === root.dragHistoryIndex : index === root.selectedIndex)
                   readonly property bool armed: root.armedDeleteIndex !== -1 && historyIndex === root.armedDeleteIndex
-                  readonly property bool showActions: hasCursor || rowMouse.containsMouse
+                  // Lit = drawn highlighted. A pointer-set cursor is only lit
+                  // while the stationary list HoverHandler says the pointer is
+                  // physically over this row, so a row that moved away (pin,
+                  // unpin, delete, scroll) or a pointer that left the list
+                  // never leaves a stale hover or button highlight behind.
+                  readonly property bool pointerOver: root.pointerRowIndex === index
+                  readonly property bool lit: cursorRow && (root.dragMoved || root.cursorSource === "keys" || (root.cursorSource === "pointer" && pointerOver))
+                  objectName: "clipRow"
+                  readonly property bool showActions: lit
                   width: ListView.view.width
                   height: root.rowHeight
-                  objectName: "clipRow"
                   foreground: root.foreground
                   accent: root.accent
-                  color: hasCursor ? fill : "transparent"
+                  // CursorSurface paints fill + border from hasCursor; the fill
+                  // is drawn by clipRowFill below so its fade can be skipped
+                  // while the list changes (no fading highlight on a row that
+                  // just moved away from the pointer).
+                  hasCursor: lit
+                  color: "transparent"
+
+                  Rectangle {
+                    objectName: "clipRowFill"
+                    anchors.fill: parent
+                    radius: row.radius
+                    color: row.lit ? row.fill : "transparent"
+                    Behavior on color {
+                      enabled: !root.listSettling
+                      ColorAnimation { duration: Style.duration(60) }
+                    }
+                  }
 
                   // On the clipboard now: a small accent bar at the left edge.
                   Rectangle {
@@ -3471,11 +3680,9 @@ Item {
                           for (var dy = 4; dy <= root.rowHeight * 2 && above < 0; dy += 4) above = resultList.indexAt(Style.space(10), p.y - dy)
                           t = above >= 0 ? above : (p.y < resultList.contentItem.mapFromItem(row, 0, 0).y ? 0 : displayModel.count - 1)
                         }
-                        if (!root.dragMoved) { root.dragMoved = true; root.cursorActive = true; root.selectedIndex = row.index }
+                        if (!root.dragMoved) { root.dragMoved = true; root.cursorActive = true; root.cursorSource = "pointer"; root.selectedIndex = row.index }
                         root.dragMoveTo(t)
-                        return
                       }
-                      root.selectFromPointer(row.index, row, mouse)
                     }
                     property bool dropped: false
                     onReleased: {
@@ -3492,7 +3699,9 @@ Item {
                       // A drop is not a click.
                       if (root.dragMoved || dropped) { dropped = false; return }
                       root.cursorActive = true
+                      root.cursorSource = "pointer"
                       root.selectedIndex = row.index
+                      root.pointerRowIndex = listHover.hovered ? row.index : -1
                       // Ctrl+click: add to / take out of the paste queue.
                       if (mouse.modifiers & Qt.ControlModifier) { root.toggleQueueIndex(row.index); return }
                       root.clickIndex(row.index)
@@ -3528,7 +3737,7 @@ Item {
                       color: root.foreground
                       fontFamily: root.fontFamily
                       pixelSize: Style.font.body
-                      running: !root.dragMoved && (rowMouse.containsMouse || row.hasCursor)
+                      running: !root.dragMoved && row.lit
                       opacity: row.entryType === "image" || row.entryType === "file" ? 0.72 : 1.0
                     }
 
@@ -3559,18 +3768,56 @@ Item {
 
                       // Detected-type buttons (link/colour) sit left of the
                       // Alt+N hint; send/delete/pin stay right of it.
+                      // Models depend only on row content roles (never on
+                      // showActions/armed/pinned), so hover and pin changes
+                      // never destroy and re-instantiate action buttons.
                       Repeater {
-                        model: [
-                          { glyph: row.linkKind === "mail" ? "󰇮" : row.linkKind === "phone" ? "󰏲" : row.linkKind === "path" ? "󰉋" : row.linkKind === "maps" ? "󰍎" : row.linkKind === "github" ? "󰊤" : "󰏌",
-                            tip: "link", show: row.showActions && row.linkKind !== "" && row.linkKind !== "color",
-                            text: ClipboardHistory.targetTooltip(row.linkKind, row.linkLabel) },
-                          { glyph: "", tip: "link", swatch: true, show: row.linkKind === "color", text: ClipboardHistory.targetTooltip("color", row.linkLabel) },
-                          { glyph: row.copyWifi ? "󰌾" : "󰆏", tip: "copytext", show: row.showActions && row.copyText !== "", text: row.copyTip },
-                          { glyph: "󰆏", tip: "ocrtext", show: row.showActions && row.ocrText !== "", text: row.ocrTip },
-                          { glyph: "\uf48a", tip: "markdown", show: row.showActions && row.hasMarkdown, text: "Paste as Markdown" },
-                          { glyph: "󰦨", tip: "plaintext", show: row.showActions && row.hasMarkdown, text: "Paste as plain text" }
-                        ]
+                        model: {
+                          var out = []
+                          if (row.linkKind !== "" && row.linkKind !== "color") out.push("link")
+                          if (row.copyText !== "") out.push("copytext")
+                          if (row.ocrText !== "") out.push("ocrtext")
+                          if (row.hasMarkdown) { out.push("markdown"); out.push("plaintext") }
+                          return out
+                        }
                         delegate: actionDelegate
+                      }
+
+                      // Colour code: the button is the colour (stock-sized
+                      // rounded square, contrast border); click copies it.
+                      Repeater {
+                        model: row.linkKind === "color" ? 1 : 0
+                        delegate: Item {
+                          id: swatchSlot
+                          readonly property real swatchSize: Math.round(Math.max(Style.space(22), Style.font.subtitle + Style.spacing.sm * 2)) | 1
+                          readonly property bool keyFocused: row.lit && root.focusedAction === "link"
+                          width: swatchSize
+                          height: actions.height
+
+                          BorderSurface {
+                            objectName: "clipSwatch"
+                            anchors.centerIn: parent
+                            width: swatchSlot.swatchSize - Style.space(6)
+                            height: width
+                            radius: Style.cornerRadius
+                            color: row.linkKind === "color" ? row.linkTarget : "transparent"
+                            borderSpec: Border.controlSpec(swatchSlot.keyFocused || swatchMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+
+                            MouseArea {
+                              id: swatchMouse
+                              anchors.fill: parent
+                              hoverEnabled: true
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: root.runRowAction("link", row.index)
+                            }
+
+                            PanelToolTip {
+                              visible: swatchMouse.containsMouse
+                              text: ClipboardHistory.targetTooltip("color", row.linkLabel)
+                              fontFamily: root.fontFamily
+                            }
+                          }
+                        }
                       }
 
                       // Paste queue position (1, 2, 3 …), accent badge.
@@ -3604,7 +3851,7 @@ Item {
                       }
 
                       Item {
-                        readonly property string hint: ClipboardHistory.slotHint(root.history, row.historyIndex)
+                        readonly property string hint: root.slotHints[row.historyIndex] || ""
                         visible: !row.showActions && row.queueNo === 0 && hint !== ""
                         width: visible ? slotHint.implicitWidth + Style.space(6) : 0
                         height: actions.height
@@ -3622,11 +3869,7 @@ Item {
                       }
 
                       Repeater {
-                        model: [
-                          { glyph: "󰄜", tip: "send", show: row.showActions && root.phoneOnline && row.entryType === "text", text: "Send via Flux" },
-                          { glyph: row.armed ? "󰄬" : "󰩺", tip: "delete", show: row.showActions || row.armed, text: row.armed ? "Click again to delete" : "Delete" },
-                          { glyph: row.pinned ? "󰐃" : "󰤱", tip: "pin", show: (row.showActions || row.pinned), text: row.pinned ? "Unpin" : "Pin" }
-                        ]
+                        model: ["send", "delete", "pin"]
                         delegate: actionDelegate
                       }
 
@@ -3635,18 +3878,69 @@ Item {
 
                         Item {
                           id: actionSlot
-                          required property var modelData
-                          visible: modelData.show
+                          required property string modelData
+                          readonly property string tip: modelData
+                          readonly property bool show: {
+                            if (modelData === "link") return row.showActions && row.linkKind !== "" && row.linkKind !== "color"
+                            if (modelData === "copytext") return row.showActions && row.copyText !== ""
+                            if (modelData === "ocrtext") return row.showActions && row.ocrText !== ""
+                            if (modelData === "markdown" || modelData === "plaintext") return row.showActions && row.hasMarkdown
+                            if (modelData === "send") return row.showActions && root.phoneOnline && row.entryType === "text"
+                            if (modelData === "delete") return row.showActions || row.armed
+                            if (modelData === "pin") return row.showActions || row.pinned
+                            return false
+                          }
+                          readonly property string glyph: {
+                            if (modelData === "link") return row.linkKind === "mail" ? "󰇮" : row.linkKind === "phone" ? "󰏲" : row.linkKind === "path" ? "󰉋" : row.linkKind === "maps" ? "󰍎" : row.linkKind === "github" ? "󰊤" : "󰏌"
+                            if (modelData === "copytext") return row.copyWifi ? "󰌾" : "󰆏"
+                            if (modelData === "ocrtext") return "󰆏"
+                            if (modelData === "markdown") return "\uf48a"
+                            if (modelData === "plaintext") return "󰦨"
+                            if (modelData === "send") return "󰄜"
+                            if (modelData === "delete") return row.armed ? "󰄬" : "󰩺"
+                            if (modelData === "pin") return row.pinned ? "󰐃" : "󰤱"
+                            return ""
+                          }
+                          readonly property string tooltipText: {
+                            if (modelData === "link") return ClipboardHistory.targetTooltip(row.linkKind, row.linkLabel)
+                            if (modelData === "copytext") return row.copyTip
+                            if (modelData === "ocrtext") return row.ocrTip
+                            if (modelData === "markdown") return "Paste as Markdown"
+                            if (modelData === "plaintext") return "Paste as plain text"
+                            if (modelData === "send") return "Send via Flux"
+                            if (modelData === "delete") return row.armed ? "Click again to delete" : "Delete"
+                            if (modelData === "pin") return row.pinned ? "Unpin" : "Pin"
+                            return ""
+                          }
+                          // Interactive PanelActionButton is shown only while the row
+                          // is actively hovered/focused (or delete is armed). Unhovered
+                          // pinned rows draw the passive pin glyph below instead, so a
+                          // freshly pinned row moving away never carries a stale button
+                          // hover fill or 60 ms fade to its new slot.
+                          readonly property bool interactiveButton: show && (row.showActions || (modelData === "delete" && row.armed))
+                          visible: show
                           width: visible ? actionButton.size : 0
                           height: actions.height
-                          readonly property bool keyFocused: row.hasCursor && root.focusedAction === modelData.tip
+                          readonly property bool keyFocused: row.lit && root.focusedAction === tip
+
+                          Text {
+                            objectName: "clipPinIndicator"
+                            visible: actionSlot.modelData === "pin" && row.pinned && !row.showActions
+                            x: Math.round((parent.width - width) / 2)
+                            y: Math.round((parent.height - height) / 2)
+                            textFormat: Text.PlainText
+                            text: "󰐃"
+                            color: root.accent
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.subtitle
+                          }
 
                           // Stock icon button: hover fill/border and stock tooltip.
                           // An armed delete is a red button with
                           // Omarchy's check icon; a second click deletes.
                           Rectangle {
                             objectName: "clipDeleteArmed"
-                            visible: actionSlot.modelData.tip === "delete" && row.armed
+                            visible: actionSlot.modelData === "delete" && row.armed
                             anchors.centerIn: actionButton
                             width: actionButton.width
                             height: actionButton.height
@@ -3656,47 +3950,20 @@ Item {
                           PanelActionButton {
                             id: actionButton
                             objectName: "clipAction"
-                            visible: !actionSlot.modelData.swatch
+                            visible: actionSlot.interactiveButton
                             anchors.verticalCenter: parent.verticalCenter
-                            iconText: actionSlot.modelData.glyph
-                            tooltipText: actionSlot.modelData.text
+                            iconText: actionSlot.glyph
+                            tooltipText: actionSlot.tooltipText
                             fontFamily: root.fontFamily
                             fontSize: Style.font.subtitle
-                            readonly property bool armedDelete: actionSlot.modelData.tip === "delete" && row.armed
-                            foreground: armedDelete ? "#ffffff" : (actionSlot.modelData.tip === "pin" && row.pinned ? root.accent : root.foreground)
+                            readonly property bool armedDelete: actionSlot.modelData === "delete" && row.armed
+                            foreground: armedDelete ? "#ffffff" : (actionSlot.modelData === "pin" && row.pinned ? root.accent : root.foreground)
                             hoverColor: armedDelete ? "#ffffff" : root.foreground
                             // Leaving the armed button disarms it.
                             onHovered: function(isHovered) { if (!isHovered && armedDelete) root.disarmDelete() }
                             hasCursor: actionSlot.keyFocused
                             bordered: actionSlot.keyFocused
-                            onClicked: root.runRowAction(actionSlot.modelData.tip, row.index, true)
-                          }
-
-                          // Colour code: the button is the colour (stock-sized
-                          // rounded square, contrast border); click copies it.
-                          BorderSurface {
-                            objectName: "clipSwatch"
-                            visible: actionSlot.modelData.swatch === true
-                            anchors.centerIn: parent
-                            width: actionButton.size - Style.space(6)
-                            height: width
-                            radius: Style.cornerRadius
-                            color: row.linkKind === "color" ? row.linkTarget : "transparent"
-                            borderSpec: Border.controlSpec(actionSlot.keyFocused || swatchMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
-
-                            MouseArea {
-                              id: swatchMouse
-                              anchors.fill: parent
-                              hoverEnabled: true
-                              cursorShape: Qt.PointingHandCursor
-                              onClicked: root.runRowAction("link", row.index)
-                            }
-
-                            PanelToolTip {
-                              visible: swatchMouse.containsMouse
-                              text: actionSlot.modelData.text
-                              fontFamily: root.fontFamily
-                            }
+                            onClicked: root.runRowAction(actionSlot.tip, row.index, true, true)
                           }
                         }
                       }

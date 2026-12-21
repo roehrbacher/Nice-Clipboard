@@ -146,9 +146,13 @@ current)
   mime=""  # same order as capture.sh, so the hash matches the stored file
   for m in image/png image/jpeg image/webp image/gif image/bmp image/tiff; do grep -qx "$m" <<<"$types" && { mime=$m; break; }; done
   if [[ -n $mime ]]; then
-    echo "image:$(timeout 3s wl-paste --type "$mime" 2>/dev/null | sha256sum | awk '{print $1}')"
+    if out=$(timeout 3s wl-paste --type "$mime" 2>/dev/null | sha256sum; exit "${PIPESTATUS[0]}"); then
+      echo "image:${out%% *}"
+    fi
   elif grep -qE '^text/|^UTF8_STRING$|^STRING$' <<<"$types"; then
-    echo "text:$(timeout 2s wl-paste --type text --no-newline 2>/dev/null | md5sum | awk '{print $1}')"
+    if out=$(timeout 2s wl-paste --type text --no-newline 2>/dev/null | md5sum; exit "${PIPESTATUS[0]}"); then
+      echo "text:${out%% *}"
+    fi
   fi
   ;;
 markdown | paste-md)
@@ -169,13 +173,22 @@ markdown | paste-md)
   # The Markdown is a paste, not a copy: capture.sh drops the one
   # copy whose hash is in skip-next (and nothing else), so it never becomes
   # a history entry. Afterwards the entry itself goes back on the clipboard.
-  printf '%s' "$md" | sha256sum | awk '{print $1}' >"$DATA_DIR/skip-next"
+  md_hash=$(printf '%s' "$md" | sha256sum)
+  md_hash=${md_hash%% *}
+  if skip_tmp=$(mktemp --tmpdir="$DATA_DIR" skip.XXXXXX 2>/dev/null); then
+    if ! { printf '%s\n' "$md_hash" >"$skip_tmp" && mv -f "$skip_tmp" "$DATA_DIR/skip-next"; }; then
+      rm -f "$skip_tmp"
+    fi
+  else
+    printf '%s\n' "$md_hash" >"$DATA_DIR/skip-next"
+  fi
   printf '%s' "$md" | wl-copy || exit 1
   send_paste "${3:-}"
   # The target app reads the paste on its own time; give it a second, then
   # restore only if the clipboard still holds our Markdown.
   sleep 1
-  if [[ $(wl-paste --no-newline --type text 2>/dev/null | sha256sum | awk '{print $1}') == "$(printf '%s' "$md" | sha256sum | awk '{print $1}')" ]]; then
+  cur_hash=$(timeout 2s wl-paste --no-newline --type text 2>/dev/null | sha256sum)
+  if [[ ${cur_hash%% *} == "$md_hash" ]]; then
     copy_entry "$2" || true
   fi
   # skip-next stays: capture.sh uses it up when it sees the Markdown copy
@@ -248,15 +261,19 @@ clear)
 prune)
   [[ -r $HISTORY && -d $IMAGE_DIR ]] || exit 0
   keep=$(jq -r '.[] | select(.type == "image") | .path' "$HISTORY" 2>/dev/null) || exit 0
+  declare -A kept=()
+  while IFS= read -r p; do [[ -n $p ]] && kept["$p"]=1; done <<<"$keep"
   # capture.sh writes (or touches) the image file before the popup saves
   # its entry, so files from the last minute are never orphans yet. Images
   # named in a set-aside history.json.bad-* stay too.
-  now=$(date +%s)
+  now=${EPOCHSECONDS:-$(date +%s)}
+  shopt -s nullglob
+  bads=("$DATA_DIR"/history.json.bad-*)
   for f in "$IMAGE_DIR"/*; do
     [[ -f $f ]] || continue
-    grep -qxF "$f" <<<"$keep" && continue
+    [[ -n ${kept["$f"]+x} ]] && continue
     (( now - $(stat -c %Y "$f" 2>/dev/null || echo "$now") < 60 )) && continue
-    grep -qsF "$f" "$DATA_DIR"/history.json.bad-* && continue
+    ((${#bads[@]})) && grep -qsF "$f" "${bads[@]}" && continue
     rm -f "$f"
   done
   ;;

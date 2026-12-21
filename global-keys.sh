@@ -55,22 +55,34 @@ if [[ -z $binds ]] && [[ $mode != status ]]; then echo -e "all\terror\tHyprland 
 
 rc=0
 while IFS='|' read -r label mm combo names cmd desc; do
-  # Who holds this key now? (same modmask, any of its key names)
-  holders=$(awk -F'\t' -v mm="$mm" -v names=" $names " '$1 == mm && index(names, " " $2 " ") { print $3 }' <<<"$binds")
-  others=$(grep -v "^$PREFIX" <<<"$holders" | grep -c . || true)
-  ours=$(grep -c "^$PREFIX" <<<"$holders" || true)
+  # Who holds this key now? (same modmask, any of its key names).
+  # Count all non-ours holders in awk — including binds with an empty
+  # description — so undescribed user binds are never overwritten.
+  IFS=$'\t' read -r ours others detail < <(
+    awk -F'\t' -v mm="$mm" -v names=" $names " -v prefix="$PREFIX" '
+      $1 == mm && index(names, " " $2 " ") {
+        if (index($3, prefix) == 1) { ours++ }
+        else {
+          others++
+          d = $3; gsub(/\t/, " ", d); sub(/ +$/, "", d)
+          if (d != "") detail = (detail == "" ? d : detail " | " d)
+        }
+      }
+      END { printf "%d\t%d\t%s\n", ours + 0, others + 0, detail }
+    ' <<<"$binds"
+  )
   case $mode in
   apply|status)
     if ((others > 0)); then
-      # All holders' descriptions, tab/newline-safe, joined by " | ", so the
-      # plugin can tell a bind that already does our job from a real conflict.
-      echo -e "$label\ttaken\t$(grep -v "^$PREFIX" <<<"$holders" | tr '\t' ' ' | sed 's/ $//' | paste -sd'|' - | sed 's/|/ | /g')"
+      echo -e "$label\ttaken\t$detail"
     elif ((ours > 0)); then
       echo -e "$label\tours\t"
     elif [[ $mode == status ]]; then
       echo -e "$label\tfree\t"
     else
-      c=$(lua_str "$combo") && x=$(lua_str "$cmd") && d=$(lua_str "$PREFIX $desc") || { echo -e "$label\terror\tunsafe path"; rc=1; continue; }
+      if ! c=$(lua_str "$combo") || ! x=$(lua_str "$cmd") || ! d=$(lua_str "$PREFIX $desc"); then
+        echo -e "$label\terror\tunsafe path"; rc=1; continue
+      fi
       out=$(timeout 3 hyprctl eval "hl.bind($c, hl.dsp.exec_cmd($x), { description = $d })" 2>&1)
       if [[ $? == 0 && $out != *rror* ]]; then
         echo -e "$label\tbound\t"

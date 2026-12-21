@@ -2,6 +2,10 @@
 
 Newest first. Older history is in the git log.
 
+## 1.34.6
+
+A row only looks hovered while the pointer is really over it, with no lingering highlight or button flicker after pinning, unpinning, deleting, searching, scrolling or leaving the list. Rows picked with the keyboard (including Ctrl+Z) stay highlighted as before. Hovering the popup header now places the version cleanly beside "Clipboard" without overlapping the heading or the buttons on the right. Opening the popup, searching and moving across rows are also faster and do less background work, and existing unnamed Hyprland shortcuts are now left alone as well.
+
 ## 1.34.5
 
 Pinning an item puts it last among the pinned items. If one of the shortcuts (Alt+V, Alt+Shift+1–0) is already used by something else, a one-time notification says so, and Settings > Shortcuts says what that key no longer does. Incognito now pauses only Flux clipboard sync (`flux-cli clipboard pause`) on Flux versions that support it, so notifications and files keep working; it pauses again if fluxd restarts, and older Flux falls back to stopping fluxd as before.

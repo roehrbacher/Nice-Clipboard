@@ -41,7 +41,7 @@ mark_mode() {
 cli_paused_state() {
   has_cli || return 2
   local json val
-  json=$(flux-cli status --json 2>/dev/null) || return 2
+  json=$(timeout 5 flux-cli status --json 2>/dev/null) || return 2
   val=$(jq -r 'if (type == "object" and has("clipboardPaused")) then .clipboardPaused else "missing" end' <<<"$json" 2>/dev/null) || return 2
   case $val in
   true) return 0 ;;
@@ -53,7 +53,7 @@ cli_paused_state() {
 pause() {
   if installed; then
     active || return 0
-    if has_cli && flux-cli clipboard pause >/dev/null 2>&1; then
+    if has_cli && timeout 5 flux-cli clipboard pause >/dev/null 2>&1; then
       mkdir -p "$MARK_DIR" && chmod 700 "$MARK_DIR"
       printf 'cli\n%s\n' "$(date +%s)" >"$MARK"
       return 0
@@ -67,7 +67,7 @@ pause() {
     fi
     return 0
   fi
-  if has_cli && flux-cli clipboard pause >/dev/null 2>&1; then
+  if has_cli && timeout 5 flux-cli clipboard pause >/dev/null 2>&1; then
     mkdir -p "$MARK_DIR" && chmod 700 "$MARK_DIR"
     printf 'cli\n%s\n' "$(date +%s)" >"$MARK"
   fi
@@ -86,12 +86,12 @@ resume() {
       rm -f "$MARK"
       return 0
     fi
-    if flux-cli clipboard resume >/dev/null 2>&1; then
+    if timeout 5 flux-cli clipboard resume >/dev/null 2>&1; then
       rm -f "$MARK"
       return 0
     fi
     # Without systemd unit, drop stale marker if fluxd is not running.
-    if ! installed && ! flux-cli status --json >/dev/null 2>&1; then
+    if ! installed && ! timeout 5 flux-cli status --json >/dev/null 2>&1; then
       rm -f "$MARK"
       return 0
     fi

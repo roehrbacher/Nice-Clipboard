@@ -18,14 +18,17 @@ STATE_FILE="$DATA_DIR/state.json"
 MAX_TEXT_BYTES=$((4 * 1024 * 1024))
 MAX_IMAGE_BYTES=$((25 * 1024 * 1024))
 
-mkdir -p "$IMAGE_DIR"
-chmod 700 "$DATA_DIR" "$IMAGE_DIR" 2>/dev/null
-
-# Window class of the app copied from (search app:<name>); empty if unknown.
-APP=$(timeout 1s hyprctl activewindow -j 2>/dev/null | jq -r '.class // empty' 2>/dev/null | head -c 64)
-export APP
+CLEANUP_FILES=()
+cleanup() { ((${#CLEANUP_FILES[@]})) && rm -f -- "${CLEANUP_FILES[@]}"; }
+trap cleanup EXIT
 
 drain() { cat >/dev/null 2>&1 || true; }
+
+# Check cheapest/highest-priority skip conditions before touching disk or IPC.
+if [[ ${CLIPBOARD_STATE:-} == "sensitive" ]]; then
+  [[ -n ${1:-} ]] && drain
+  exit 0
+fi
 
 if [[ -r $STATE_FILE ]] && jq -e '.private == true' "$STATE_FILE" >/dev/null 2>&1; then
   [[ -n ${1:-} ]] && drain
@@ -39,19 +42,36 @@ types=$(timeout 2s wl-paste --list-types 2>/dev/null || true)
 # type ("secret"). wl-paste >= 2.3.0 then sets CLIPBOARD_STATE=sensitive for
 # the watch command, which is also what makes fluxd skip the copy. The type
 # list check covers the snapshot path and older wl-paste. No other heuristics.
-if [[ ${CLIPBOARD_STATE:-} == "sensitive" ]] || grep -qx 'x-kde-passwordManagerHint' <<<"$types"; then
+if grep -qx 'x-kde-passwordManagerHint' <<<"$types"; then
   [[ -n ${1:-} ]] && drain
   exit 0
 fi
+
+mkdir -p "$IMAGE_DIR"
+chmod 700 "$DATA_DIR" "$IMAGE_DIR" 2>/dev/null
+
+# Window class of the app copied from (search app:<name>); read only when we
+# actually emit an entry so skipped copies never spawn hyprctl + jq.
+APP=""
+APP_READ=0
+read_app() {
+  ((APP_READ)) && return 0
+  APP_READ=1
+  APP=$(timeout 1s hyprctl activewindow -j 2>/dev/null | jq -r '.class // empty' 2>/dev/null | head -c 64)
+  export APP
+}
 
 emit_image() {
   local mime="$1"
   local ext tmp hash file
 
   ext=${mime#image/}
+  ext=${ext%%;*}
   [[ $ext == jpeg ]] && ext=jpg
+  [[ $ext =~ ^[a-z0-9]+$ ]] || ext=png
 
   tmp=$(mktemp --tmpdir="$IMAGE_DIR" clipboard.XXXXXX) || return 0
+  CLEANUP_FILES+=("$tmp")
   head -c $((MAX_IMAGE_BYTES + 1)) >"$tmp"
   drain
   if [[ ! -s $tmp || $(stat -c %s "$tmp") -gt $MAX_IMAGE_BYTES ]]; then
@@ -69,6 +89,8 @@ emit_image() {
   else
     mv "$tmp" "$file"
   fi
+
+  read_app
 
   # A screenshot tool offers only image data; a browser "Copy image" also
   # offers text/html, a source URL or text/x-moz-url, so that is an image.
@@ -89,13 +111,15 @@ HTML_FILE=""
 grab_html() {
   grep -qx 'text/html' <<<"$types" || return 0
   HTML_FILE=$(mktemp --tmpdir="$DATA_DIR" html.XXXXXX) || { HTML_FILE=""; return 0; }
+  CLEANUP_FILES+=("$HTML_FILE")
   timeout 2s wl-paste --type text/html 2>/dev/null | head -c $((MAX_HTML_BYTES + 1)) >"$HTML_FILE"
-  if [[ $(stat -c %s "$HTML_FILE") -gt $MAX_HTML_BYTES ]] || ! grep -qiE '<(h[1-6]|a|li|b|strong|em|i|code|pre|table|blockquote)[ >]' "$HTML_FILE"; then
+  if [[ $(stat -c %s "$HTML_FILE") -gt $MAX_HTML_BYTES ]] || ! grep -qiE '<(h[1-6]|a|li|b|strong|em|i|code|pre|table|blockquote)([[:space:]>]|$)' "$HTML_FILE"; then
     : >"$HTML_FILE"
   fi
 }
 
 emit_text() {
+  read_app
   grab_html
   HTML_FILE=$HTML_FILE MAX_TEXT_BYTES=$MAX_TEXT_BYTES perl -MEncode=decode,FB_CROAK,LEAVE_SRC -MJSON::PP=encode_json -0777 -e '
     my $raw = <STDIN>;
@@ -163,12 +187,14 @@ has_image() { grep -q '^image/' <<<"$types"; }
 # one copy is dropped; any other copy is captured as usual.
 SKIP_FILE="$DATA_DIR/skip-next"
 skip_own_paste() {
-  [[ -s $SKIP_FILE ]] && (( $(date +%s) - $(stat -c %Y "$SKIP_FILE") <= 15 )) || return 1
+  local mtime now=${EPOCHSECONDS:-$(date +%s)}
+  [[ -s $SKIP_FILE ]] && mtime=$(stat -c %Y "$SKIP_FILE" 2>/dev/null) && (( now - mtime <= 15 )) || return 1
   local tmp sum
   tmp=$(mktemp --tmpdir="$DATA_DIR" own.XXXXXX) || return 1
+  CLEANUP_FILES+=("$tmp")
   head -c $((MAX_TEXT_BYTES + 1)) >"$tmp"
   sum=$(sha256sum "$tmp" | awk '{print $1}')
-  if [[ $sum == "$(cat "$SKIP_FILE")" ]]; then rm -f "$tmp" "$SKIP_FILE"; return 0; fi
+  if [[ -r $SKIP_FILE && $sum == "$(<"$SKIP_FILE")" ]]; then rm -f "$tmp" "$SKIP_FILE"; return 0; fi
   emit_text <"$tmp"; rm -f "$tmp"; return 0
 }
 
@@ -178,6 +204,7 @@ skip_own_paste() {
 text_with_image() {
   local tmp now
   tmp=$(mktemp --tmpdir="$DATA_DIR" text.XXXXXX) || { drain; return 0; }
+  CLEANUP_FILES+=("$tmp")
   head -c $((MAX_TEXT_BYTES + 1)) >"$tmp"
   drain
   now=$(timeout 2s wl-paste --type text --no-newline 2>/dev/null | sha256sum | awk '{print $1}')

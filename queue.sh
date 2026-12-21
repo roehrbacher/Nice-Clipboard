@@ -75,10 +75,12 @@ copy_item() {
   local k=$1 type
   type=$(jq -r --argjson k "$k" '.items[$k].type' "$Q") || return 1
   if [[ $type == image ]]; then
-    local path mime
+    local path mime real_dir real_path
     path=$(jq -r --argjson k "$k" '.items[$k].path' "$Q"); mime=$(jq -r --argjson k "$k" '.items[$k].mime // "image/png"' "$Q")
-    [[ $path == "$DATA_DIR"/images/* && -r $path ]] || return 1
-    timeout -s KILL 5 wl-copy --type "$mime" <"$path" 9>&-
+    real_dir=$(readlink -f -- "$DATA_DIR/images" 2>/dev/null) || return 1
+    real_path=$(readlink -f -- "$path" 2>/dev/null) || return 1
+    [[ -n $real_dir && $real_path == "$real_dir"/* && -f $real_path && -r $real_path ]] || return 1
+    timeout -s KILL 5 wl-copy --type "$mime" <"$real_path" 9>&-
   else
     jq -j --argjson k "$k" '.items[$k].text' "$Q" | timeout -s KILL 5 wl-copy 9>&-
   fi
@@ -127,7 +129,9 @@ cancel)
   [[ ${2:-} == esc ]] && { key "" Escape down; key "" Escape up; }
   ;;
 status)
-  [[ -s $Q ]] && jq -c '{pos: (.pos // 0), count: (.items | length)}' "$Q"
+  if [[ -s $Q ]]; then
+    jq -c '{pos: (.pos // 0), count: (.items | length)}' "$Q"
+  fi
   ;;
 watchdog)
   exec 9>&-
@@ -135,7 +139,8 @@ watchdog)
   while sleep 30; do
     [[ -s $Q ]] || exit 0
     [[ $(jq -r .id "$Q" 2>/dev/null) == "${2:-}" ]] || exit 0
-    if (( $(date +%s) - $(stat -c %Y "$Q") > IDLE )); then "$me" cancel; exit 0; fi
+    mtime=$(stat -c %Y "$Q" 2>/dev/null) || exit 0
+    if (( ${EPOCHSECONDS:-$(date +%s)} - mtime > IDLE )); then "$me" cancel; exit 0; fi
   done
   ;;
 *)
